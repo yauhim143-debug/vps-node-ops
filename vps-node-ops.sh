@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# vps-node-ops.sh (v6.1 - Compact High-Contrast UI + Zero-Maze Flat Menu + CLI Shortcuts + 24h Blackbox)
+# vps-node-ops.sh (v6.2 - Compact High-Contrast UI + Zero-Maze Flat Menu + CLI Shortcuts + 24h Blackbox)
 # Run: bash <(curl -fsSL "https://raw.githubusercontent.com/yauhim143-debug/vps-node-ops/refs/heads/main/vps-node-ops.sh?$(date +%s)")
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
@@ -15,32 +15,40 @@ GUARD_TMR="/etc/systemd/system/vps-ops-guard.timer"
 GUARD_LOG="/var/log/vps-ops-blackbox.log"
 
 # ==========================================================
-# Clean High-Contrast Bright Palette (Readable on Dark ATerminal)
+# Modern TrueColor Palette (Linear / macOS Dark — Zero 90s Blue/Green)
 # ==========================================================
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   R=$'\033[0m'
-  W=$'\033[1;97m'      # Bright White (titles & menu items)
-  T=$'\033[37m'        # Clear Silver (readable descriptions & body)
-  D=$'\033[37m'        # Clear Silver (never dark invisible 90m)
-  C=$'\033[1;96m'      # Bright Sky Cyan (numbers, borders & prompts)
-  B="$C"               # Unified Accent
-  P="$W"               # Clean White Headers
-  Y=$'\033[1;93m'      # Bright Gold (warnings & highlights)
-  G=$'\033[1;92m'      # Bright Green (OK / Active)
-  E=$'\033[1;91m'      # Bright Red (Critical)
+  W=$'\033[1;38;2;244;244;245m'  # Crisp Off-White (#F4F4F5)
+  T=$'\033[38;2;161;161;170m'    # Refined Zinc Gray (#A1A1AA)
+  D=$'\033[38;2;82;82;91m'       # Hairline Slate Border (#52525B)
+  C=$'\033[1;38;2;165;180;252m'  # Soft Indigo Accent (#A5B4FC)
+  B="$C"                         # Unified Indigo Accent
+  P=$'\033[1;38;2;216;180;254m'  # Soft Lavender (#D8B4FE)
+  Y=$'\033[1;38;2;252;211;77m'   # Warm Amber (#FCD34D)
+  G=$'\033[1;38;2;110;231;183m'  # Soft Emerald Mint (#6EE7B7)
+  E=$'\033[1;38;2;252;165;165m'  # Soft Coral Rose (#FCA5A5)
 else
   R=""; W=""; T=""; D=""; C=""; B=""; P=""; Y=""; G=""; E=""
 fi
 
-LINE="${C}────────────────────────────────────────────────────────${R}"
+LINE="${D}──────────────────────────────────────────────────────${R}"
 
-ok()    { printf '  %s[正常]%s  %s%s%s\n' "$G" "$R" "$T" "$*" "$R"; }
-info()  { printf '  %s[資訊]%s  %s%s%s\n' "$C" "$R" "$W" "$*" "$R"; }
-done_() { printf '\n  %s[完成]%s  %s%s%s\n' "$G" "$R" "$W" "$*" "$R"; }
-tip()   { printf '  %s[提示]%s  %s%s%s\n' "$Y" "$R" "$Y" "$*" "$R"; }
-warn()  { printf '  %s[警告]%s  %s%s%s\n' "$Y" "$R" "$Y" "$*" "$R"; }
-bad()   { printf '  %s[嚴重]%s  %s%s%s\n' "$E" "$R" "$E" "$*" "$R"; }
-hdr()   { printf '\n%s\n  %s%s%s\n%s\n\n' "$LINE" "$W" "$*" "$R" "$LINE"; }
+sgt_now() {
+  if [ -f /usr/share/zoneinfo/Asia/Singapore ]; then
+    TZ="Asia/Singapore" date "${1:-+%H:%M}"
+  else
+    TZ="UTC-8" date "${1:-+%H:%M}"
+  fi
+}
+
+ok()    { printf '  %s●%s  %s%s%s\n' "$G" "$R" "$T" "$*" "$R"; }
+info()  { printf '  %s◆%s  %s%s%s\n' "$C" "$R" "$W" "$*" "$R"; }
+done_() { printf '\n  %s✓%s  %s%s%s\n' "$G" "$R" "$W" "$*" "$R"; }
+tip()   { printf '  %s›%s  %s%s%s\n' "$Y" "$R" "$Y" "$*" "$R"; }
+warn()  { printf '  %s▲%s  %s%s%s\n' "$Y" "$R" "$Y" "$*" "$R"; }
+bad()   { printf '  %s✕%s  %s%s%s\n' "$E" "$R" "$E" "$*" "$R"; }
+hdr()   { printf '\n  %s%s%s\n  %s\n\n' "$W" "$*" "$R" "$LINE"; }
 
 prompt_read() {
   local __var="$1" __prompt="$2"
@@ -448,8 +456,9 @@ if [ "$CT_PCT" -ge 80 ] && [ "$FREE_PCT" -ge 25 ] && [ "$CT_M" -gt 0 ] && [ "$CT
 fi
 
 LOAD1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "0")
+SGT_TS=$([ -f /usr/share/zoneinfo/Asia/Singapore ] && TZ="Asia/Singapore" date '+%m-%d %H:%M' || TZ="UTC-8" date '+%m-%d %H:%M')
 printf '%s udp_drop=%s tcp_retrans=%s%% ct=%s%% free_ram=%s%% load=%s buf=%sMB act=%s\n' \
-  "$(date '+%m-%d %H:%M')" "$D_UDP" "$TCP_PCT" "$CT_PCT" "$FREE_PCT" "$LOAD1" "$((CUR_RMEM / 1048576))" "$ACTION" >> "$LOG"
+  "$SGT_TS" "$D_UDP" "$TCP_PCT" "$CT_PCT" "$FREE_PCT" "$LOAD1" "$((CUR_RMEM / 1048576))" "$ACTION" >> "$LOG"
 
 # Rolling 24h cap: max 288 lines (~18 KB), zero disk bloat
 if [ -f "$LOG" ]; then
@@ -509,7 +518,7 @@ show_blackbox_summary() {
   max_ct=$(awk '{for(i=1;i<=NF;i++) if($i~/^ct=/){split($i,a,"="); gsub(/%/,"",a[2]); if(a[2]+0>m) m=a[2]+0}} END{print m+0}' "$GUARD_LOG")
   min_ram=$(awk 'BEGIN{m=100}{for(i=1;i<=NF;i++) if($i~/^free_ram=/){split($i,a,"="); gsub(/%/,"",a[2]); if(a[2]+0<m) m=a[2]+0}} END{print m+0}' "$GUARD_LOG")
   adapts=$(to_int "$(grep -cv 'act=ok$' "$GUARD_LOG" 2>/dev/null || true)" 0)
-  info "過去 24h 黑盒 (${lines} 筆): 最大5分鐘UDP丟包=${max_udp} | Conntrack峰值=${max_ct}% | 最低剩餘內存=${min_ram}% | 自動微調=${adapts}次"
+  info "過去 24h 黑盒 (SGT, ${lines} 筆): 最大5分鐘UDP丟包=${max_udp} · Conntrack=${max_ct}% · 最低內存=${min_ram}% · 微調=${adapts}次"
   if [ "$adapts" -gt 0 ]; then
     grep -v 'act=ok$' "$GUARD_LOG" 2>/dev/null | tail -n 3 | while IFS= read -r ln; do
       printf '    %s↳ %s%s\n' "$Y" "$ln" "$R"
@@ -851,7 +860,7 @@ flow_switch_mode() {
   PROTO_LABEL="雙協議"; [ "$PROTO_CHOICE" -eq 1 ] && PROTO_LABEL="純hy2"; [ "$PROTO_CHOICE" -eq 2 ] && PROTO_LABEL="純VLESS/TCP"
   REG_LABEL="低延遲"; [ "$REGION_CHOICE" -eq 2 ] && REG_LABEL="高延遲"
 
-  SYSCTL_CONTENT="# Generated by vps-node-ops.sh (v6.1)
+  SYSCTL_CONTENT="# Generated by vps-node-ops.sh (v6.2)
 # ${ROLE_LABEL} | ${PROTO_LABEL} | ${REG_LABEL} | ${CPU_CORES}C/${RAM_MB}MB | Page=${page_kb}KB"
   append_sysctl "net.core.rmem_max" "$CORE_MAX"
   append_sysctl "net.core.wmem_max" "$CORE_MAX"
@@ -1204,48 +1213,43 @@ if [ $# -gt 0 ]; then
 fi
 
 # ==========================================================
-# Clean Spacious Home Screen (High-Contrast, Generous Spacing)
+# Modern Minimalist Home Screen (TrueColor, Aligned 6-CJK Titles, SGT)
 # ==========================================================
 while true; do
   detect_env
   [ -t 1 ] && clear
-  echo ""
-  echo "$LINE"
-  printf '  %sVPS 節點運維%s  %sv6.1%s\n' "$W" "$R" "$C" "$R"
-  echo "$LINE"
-  echo ""
+  NOW_SGT=$(sgt_now '+%m-%d %H:%M')
 
   SVC_STR="${T}無${R}"; [ -n "$ACTIVE_SVCS_STR" ] && SVC_STR="${G}${ACTIVE_SVCS_STR}${R}"
   RELAY_STR="${T}無${R}"; [ "$DET_RELAY" -eq 1 ] && RELAY_STR="${Y}${RELAY_TAGS:-開}${R}"
-  RG_STR="${T}無${R}"; [ "$DET_RATEGATE" -eq 1 ] && RG_STR="${C}RateGate${R}"
+  RG_STR="${T}無${R}"; [ "$DET_RATEGATE" -eq 1 ] && RG_STR="${P}RateGate${R}"
   GD_STR="${Y}未開啟${R}"; [ "$DET_GUARD" -eq 1 ] && GD_STR="${G}運作中${R}"
 
-  printf '  %s配置%s   %s%sC / %sMB%s  ·  %s%s+%s%s  ·  %sMTU %s%s\n' \
-    "$T" "$R" "$W" "$CPU_CORES" "$RAM_MB" "$R" "$G" "$CUR_CC" "$CUR_QDISC" "$R" "$T" "$IFACE_MTU" "$R"
-  printf '  %s服務%s   %s代理%s %s   %s中轉%s %s   %s限速%s %s   %s黑盒%s %s\n' \
-    "$T" "$R" "$T" "$R" "$SVC_STR" "$T" "$R" "$RELAY_STR" "$T" "$R" "$RG_STR" "$T" "$R" "$GD_STR"
-  [ "$(id -u)" -ne 0 ] && { echo ""; warn "目前為非 root 執行，建議改用 sudo"; }
+  echo ""
+  printf '  %sVPS 節點運維%s  %sv6.2%s    %sSGT %s%s\n' "$W" "$R" "$C" "$R" "$T" "$NOW_SGT" "$R"
+  printf '  %s\n' "$LINE"
+  printf '  %s│%s  %s規格%s   %s%sC / %sMB%s  %s·%s  %s%s+%s%s  %s·%s  %sMTU %s%s\n' \
+    "$C" "$R" "$T" "$R" "$W" "$CPU_CORES" "$RAM_MB" "$R" "$D" "$R" "$G" "$CUR_CC" "$CUR_QDISC" "$R" "$D" "$R" "$T" "$IFACE_MTU" "$R"
+  printf '  %s│%s  %s狀態%s   %s代理%s %s  %s·%s  %s中轉%s %s  %s·%s  %s限速%s %s  %s·%s  %s黑盒%s %s\n' \
+    "$C" "$R" "$T" "$R" "$T" "$R" "$SVC_STR" "$D" "$R" "$T" "$R" "$RELAY_STR" "$D" "$R" "$T" "$R" "$RG_STR" "$D" "$R" "$T" "$R" "$GD_STR"
+  printf '  %s\n\n' "$LINE"
+  [ "$(id -u)" -ne 0 ] && { warn "目前為非 root 執行，建議改用 sudo"; echo ""; }
 
-  echo ""
-  echo "$LINE"
-  echo ""
-  printf '  %s[1]%s  %s體檢與一鍵修復%s     %s抓卡頓、丟包與 24h 黑盒報告%s\n\n' "$C" "$R" "$W" "$R" "$T" "$R"
+  printf '  %s1%s   %s節點體檢修復%s    %s3 秒抓卡頓與 24h 黑盒報告%s\n\n' "$C" "$R" "$W" "$R" "$T" "$R"
   if [ "$DET_GUARD" -eq 1 ]; then
-    printf '  %s[2]%s  %s24h 黑盒巡檢%s      %s運作中（按此查看或停用）%s\n\n' "$C" "$R" "$W" "$R" "$G" "$R"
+    printf '  %s2%s   %s黑盒巡檢開關%s    %s運作中（按此查看或停用）%s\n\n' "$C" "$R" "$W" "$R" "$G" "$R"
   else
-    printf '  %s[2]%s  %s一鍵開啟 24h 黑盒%s  %s免常駐背景自動防丟包%s\n\n' "$C" "$R" "$W" "$R" "$Y" "$R"
+    printf '  %s2%s   %s黑盒巡檢開關%s    %s未開啟（按此一鍵啟用）%s\n\n' "$C" "$R" "$W" "$R" "$Y" "$R"
   fi
-  printf '  %s[3]%s  %s新機開局一條龍%s     %sDNS · BBR v3 · V2bX · 調優%s\n\n' "$C" "$R" "$W" "$R" "$T" "$R"
-  printf '  %s[4]%s  %s切換協議與用途%s     %shy2 ↔ VLESS · 中轉 · 住宅%s\n\n' "$C" "$R" "$W" "$R" "$T" "$R"
-  printf '  %s[5]%s  %s網路測速與線路%s     %sIP 質量 · 三網 Ping · 回程%s\n\n' "$C" "$R" "$W" "$R" "$T" "$R"
-  printf '  %s[6]%s  %s系統工具與還原%s     %s安全 DNS · IPv4 · 裝 ops%s\n\n' "$C" "$R" "$W" "$R" "$T" "$R"
-  echo "$LINE"
-  printf '  %s[0]%s  %s退出%s               %s快捷指令: ops check / ops guard%s\n' "$Y" "$R" "$W" "$R" "$T" "$R"
-  echo "$LINE"
-  echo ""
+  printf '  %s3%s   %s新機開局配置%s    %sDNS · BBR v3 · V2bX · 調優%s\n\n' "$C" "$R" "$W" "$R" "$T" "$R"
+  printf '  %s4%s   %s切換協議用途%s    %shy2 ↔ VLESS · 中轉 · 住宅%s\n\n' "$C" "$R" "$W" "$R" "$T" "$R"
+  printf '  %s5%s   %s網路線路測速%s    %sIP 質量 · 三網 Ping · 回程%s\n\n' "$C" "$R" "$W" "$R" "$T" "$R"
+  printf '  %s6%s   %s系統工具還原%s    %s安全 DNS · IPv4 · 裝 ops%s\n\n' "$C" "$R" "$W" "$R" "$T" "$R"
+  printf '  %s\n' "$LINE"
+  printf '  %s0%s   %s退出運維嚮導%s    %s快捷指令: ops check / ops guard%s\n\n' "$T" "$R" "$T" "$R" "$T" "$R"
 
   CHOICE=""
-  prompt_read CHOICE "  ${C}請輸入編號 [0-6]: ${R}" || exit 0
+  prompt_read CHOICE "  ${C}› 請輸入編號 [0-6]: ${R}" || exit 0
   case "$CHOICE" in
     1) flow_lag_diagnosis; pause ;;
     2) flow_toggle_guard; pause ;;
