@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# vps-node-ops.sh (v3.2 - Styled UI)
+# vps-node-ops.sh (v3.3 - Streamlined)
 # All-in-one VPS Provisioning, V2bX/Xboard Lag Diagnostics, and Network Ops Tool.
-# Run: bash <(curl -fsSL "https://raw.githubusercontent.com/yauhim143-debug/vps-node-ops/main/vps-node-ops.sh")
+# Run: bash <(curl -fsSL "https://raw.githubusercontent.com/yauhim143-debug/vps-node-ops/refs/heads/main/vps-node-ops.sh?$(date +%s)")
 
 CONF_FILE="/etc/sysctl.d/99-vps-node-ops.conf"
 BAK_DIR="/etc/sysctl.d/vps-node-ops-backup"
@@ -61,8 +61,8 @@ show_ops_urls() {
   printf '  %s本機公網 IP%s     : %s%s%s\n' "$C_DIM" "$C_RST" "$C_WHITE" "$PUB_IP" "$C_RST"
   printf '  %s[ ] 1. Itdog 測延遲%s : %shttps://www.itdog.cn/ping/%s%s\n' "$C_CYAN" "$C_RST" "$C_WHITE" "$PUB_IP" "$C_RST"
   printf '  %s[ ] 2. Cloudflare%s  : %shttps://dash.cloudflare.com/%s\n' "$C_CYAN" "$C_RST" "$C_WHITE" "$C_RST"
-  printf '  %s[ ] 3. Xboard 面板%s : 添加節點、填寫伺服器價格與單用戶限速\n' "$C_CYAN" "$C_RST"
-  printf '  %s[ ] 4. hy2 檢查%s    : 確認節點帶寬未與面板限速對撞\n' "$C_CYAN" "$C_RST"
+  printf '  %s[ ] 3. Xboard 面板%s : 添加節點、填寫伺服器價格\n' "$C_CYAN" "$C_RST"
+  printf '  %s[ ] 4. hy2 建議%s    : 檢查 %s 中 ignoreClientBandwidth 是否為 true\n' "$C_CYAN" "$C_RST" "$V2BX_HY2_CONF"
 }
 
 # ==========================================================
@@ -83,16 +83,8 @@ detect_env() {
 
   DEF_IFACE=$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')
   IFACE_MTU="1500"
-  NIC_SPEED="virtual/unknown"
-  if [ -n "$DEF_IFACE" ]; then
-    [ -r "/sys/class/net/${DEF_IFACE}/mtu" ] && IFACE_MTU=$(cat "/sys/class/net/${DEF_IFACE}/mtu" 2>/dev/null || echo "1500")
-    if [ -r "/sys/class/net/${DEF_IFACE}/speed" ]; then
-      RAW_SPD=$(cat "/sys/class/net/${DEF_IFACE}/speed" 2>/dev/null || echo "-1")
-      case "$RAW_SPD" in
-        ''|*[!0-9]*) ;;
-        *) [ "$RAW_SPD" -gt 0 ] && NIC_SPEED="${RAW_SPD} Mbps" ;;
-      esac
-    fi
+  if [ -n "$DEF_IFACE" ] && [ -r "/sys/class/net/${DEF_IFACE}/mtu" ]; then
+    IFACE_MTU=$(cat "/sys/class/net/${DEF_IFACE}/mtu" 2>/dev/null || echo "1500")
   fi
 
   SS_OUT=$(ss -tulnp 2>/dev/null || true)
@@ -274,46 +266,6 @@ run_bbr_v3_installer() {
 }
 
 # ==========================================================
-# Bandwidth Detection Helper for Tuner
-# ==========================================================
-detect_bandwidth() {
-  DETECTED_MBPS=0
-  hdr "伺服器出口帶寬檢測"
-  printf '%s網卡: %s | 鏈路速率: %s | MTU: %s%s\n' "$C_DIM" "${DEF_IFACE:-unknown}" "$NIC_SPEED" "$IFACE_MTU" "$C_RST"
-  printf '  %s1)%s 自動快速測速 (Cloudflare 50MB，約 3-8 秒)\n' "$C_WHITE" "$C_RST"
-  printf '  %s2)%s 手動輸入伺服器實際可用帶寬 (Mbps)\n' "$C_WHITE" "$C_RST"
-  printf '  %s3)%s 跳過測速 (默認按 500 Mbps 參考)\n' "$C_WHITE" "$C_RST"
-  read -r -p "${C_BCYAN}請選擇 [1-3，默認 1]: ${C_RST}" bw_choice
-  bw_choice="${bw_choice:-1}"
-
-  case "$bw_choice" in
-    1)
-      if command -v curl >/dev/null 2>&1; then
-        info "正在測速..."
-        SPD_BPS=$(curl -sS -o /dev/null -w '%{speed_download}' --max-time 8 \
-          "https://speed.cloudflare.com/__down?bytes=50000000" 2>/dev/null || echo "0")
-        SPD_INT=$(echo "$SPD_BPS" | awk '{printf "%d", ($1 * 8) / 1000000}')
-        if [ "$SPD_INT" -gt 0 ]; then
-          DETECTED_MBPS="$SPD_INT"
-          ok "實測出口帶寬約: ${C_WHITE}${DETECTED_MBPS} Mbps${C_RST}"
-        else
-          warn "測速超時，改用默認 500 Mbps。"
-          DETECTED_MBPS=500
-        fi
-      else
-        DETECTED_MBPS=500
-      fi
-      ;;
-    2)
-      read -r -p "${C_BCYAN}請輸入伺服器帶寬 (Mbps，例如 2500 或住宅上傳 100): ${C_RST}" DETECTED_MBPS
-      case "$DETECTED_MBPS" in ''|*[!0-9]*) DETECTED_MBPS=500 ;; esac
-      [ "$DETECTED_MBPS" -lt 10 ] && DETECTED_MBPS=100
-      ;;
-    *) DETECTED_MBPS=500 ;;
-  esac
-}
-
-# ==========================================================
 # Module 1: Old VPS Deep Lag Diagnosis + Confirm-to-Fix
 # ==========================================================
 run_deep_diagnosis() {
@@ -482,11 +434,11 @@ run_deep_diagnosis() {
 }
 
 # ==========================================================
-# Module 2: Adaptive Network Tuning & Mode Switcher (bbr #3)
+# Module 2: Adaptive Network Tuning (Auto by RAM + Role + Proto + Region)
 # ==========================================================
 run_tuning() {
   require_root || return 1
-  hdr "步驟 1/4: 選擇節點角色"
+  hdr "步驟 1/3: 選擇節點角色"
   printf '  %s1)%s 數據中心直連 / 落地機 (如 ISIF / 一般 VPS)\n' "$C_WHITE" "$C_RST"
   printf '  %s2)%s 中轉機 / 入口機 (Realm/GOST/轉發：開 ip_forward + 擴容 conntrack)\n' "$C_WHITE" "$C_RST"
   printf '  %s3)%s ISP 家庭/住宅寬頻節點 (防突發保守緩衝 + MTU 探測)\n' "$C_WHITE" "$C_RST"
@@ -495,7 +447,7 @@ run_tuning() {
   ROLE_CHOICE="${ROLE_CHOICE:-$DEF_ROLE}"
   case "$ROLE_CHOICE" in 1|2|3) ;; *) ROLE_CHOICE=1 ;; esac
 
-  hdr "步驟 2/4: 選擇協議模式 (隨時可重跑切換)"
+  hdr "步驟 2/3: 選擇協議模式 (隨時可重跑切換)"
   printf '  %s1)%s 純 Hysteria2 / TUIC (UDP/QUIC)\n' "$C_WHITE" "$C_RST"
   printf '  %s2)%s 純 VLESS / Trojan / SS / Snell (TCP)\n' "$C_WHITE" "$C_RST"
   printf '  %s3)%s 雙協議兼容模式 (hy2 + VLESS 混跑或隨時切換，推薦)\n' "$C_WHITE" "$C_RST"
@@ -506,58 +458,42 @@ run_tuning() {
   PROTO_CHOICE="${PROTO_CHOICE:-$DEF_PROTO}"
   case "$PROTO_CHOICE" in 1|2|3) ;; *) PROTO_CHOICE=3 ;; esac
 
-  detect_bandwidth
+  hdr "步驟 3/3: 目標線路地區"
+  printf '  %s1)%s 亞太線路 (台/港/日/新/韓，低延遲)\n' "$C_WHITE" "$C_RST"
+  printf '  %s2)%s 歐美跨洋 (美西/美東/歐洲，高延遲)\n' "$C_WHITE" "$C_RST"
+  read -r -p "${C_BCYAN}請選擇 [1-2，默認 1]: ${C_RST}" REGION_CHOICE
+  REGION_CHOICE="${REGION_CHOICE:-1}"
+  [ "$REGION_CHOICE" != "2" ] && REGION_CHOICE=1
 
-  hdr "步驟 3/4: Xboard 面板單用戶限速 (不限速整機口徑)"
-  read -r -p "${C_BCYAN}請輸入單用戶限速 Mbps (不限速填 0) [默認 20]: ${C_RST}" USER_LIMIT
-  USER_LIMIT="${USER_LIMIT:-20}"
-  case "$USER_LIMIT" in ''|*[!0-9]*) USER_LIMIT=20 ;; esac
-
-  hdr "步驟 4/4: 目標線路延遲 (RTT)"
-  printf '  %s1)%s 亞太線路 (台/港/日/新/韓，RTT ~60 ms)\n' "$C_WHITE" "$C_RST"
-  printf '  %s2)%s 歐美跨洋 (美西/美東/歐洲，RTT ~180 ms)\n' "$C_WHITE" "$C_RST"
-  printf '  %s3)%s 自定義 RTT (ms)\n' "$C_WHITE" "$C_RST"
-  read -r -p "${C_BCYAN}請選擇 [1-3，默認 1]: ${C_RST}" RTT_CHOICE
-  RTT_CHOICE="${RTT_CHOICE:-1}"
-  case "$RTT_CHOICE" in
-    2) RTT_MS=180 ;;
-    3)
-      read -r -p "${C_BCYAN}請輸入平均 RTT (ms): ${C_RST}" RTT_MS
-      case "$RTT_MS" in ''|*[!0-9]*) RTT_MS=60 ;; esac
-      [ "$RTT_MS" -lt 10 ] && RTT_MS=60
-      ;;
-    *) RTT_MS=60 ;;
-  esac
-
-  if [ "$USER_LIMIT" -gt 0 ]; then
-    CALC_MBPS="$USER_LIMIT"
+  # Auto-compute safe buffer caps purely from RAM + Role + Protocol + Region
+  if [ "$RAM_MB" -le 1200 ]; then
+    BASE_MAX=4194304      # 4 MB
+  elif [ "$RAM_MB" -le 2400 ]; then
+    BASE_MAX=6291456      # 6 MB
+  elif [ "$RAM_MB" -le 4800 ]; then
+    BASE_MAX=8388608      # 8 MB
+  elif [ "$RAM_MB" -le 9600 ]; then
+    BASE_MAX=16777216     # 16 MB
   else
-    CALC_MBPS="$DETECTED_MBPS"
-    [ "$CALC_MBPS" -gt 500 ] && CALC_MBPS=500
+    BASE_MAX=33554432     # 32 MB
   fi
-  [ "$ROLE_CHOICE" -eq 2 ] && [ "$CALC_MBPS" -lt 200 ] && CALC_MBPS=200
 
-  if [ "$RAM_MB" -le 1200 ]; then RAM_CAP=4194304
-  elif [ "$RAM_MB" -le 2400 ]; then RAM_CAP=6291456
-  elif [ "$RAM_MB" -le 4800 ]; then RAM_CAP=8388608
-  elif [ "$RAM_MB" -le 9600 ]; then RAM_CAP=16777216
-  else RAM_CAP=33554432
+  # Cross-ocean gets slightly larger cap if RAM >= 4 GB
+  if [ "$REGION_CHOICE" -eq 2 ] && [ "$RAM_MB" -ge 3500 ] && [ "$BASE_MAX" -lt 16777216 ]; then
+    BASE_MAX=16777216
   fi
-  [ "$ROLE_CHOICE" -eq 3 ] && [ "$RAM_CAP" -gt 8388608 ] && RAM_CAP=8388608
 
-  BDP_BYTES=$((CALC_MBPS * 125 * RTT_MS))
-  TCP_MAX=$((BDP_BYTES * 4))
-  [ "$TCP_MAX" -lt 2097152 ] && TCP_MAX=2097152
-  [ "$TCP_MAX" -gt "$RAM_CAP" ] && TCP_MAX="$RAM_CAP"
-
-  CORE_MAX="$TCP_MAX"
-  if [ "$PROTO_CHOICE" -eq 1 ] || [ "$PROTO_CHOICE" -eq 3 ]; then
-    UDP_FLOOR=4194304
-    [ "$RAM_MB" -ge 3500 ] && [ "$ROLE_CHOICE" -ne 3 ] && UDP_FLOOR=8388608
-    [ "$CORE_MAX" -lt "$UDP_FLOOR" ] && CORE_MAX="$UDP_FLOOR"
-    [ "$CORE_MAX" -gt "$RAM_CAP" ] && CORE_MAX="$RAM_CAP"
+  # Residential ISP nodes stay capped at 8 MB to avoid router/upstream UDP burst QoS
+  if [ "$ROLE_CHOICE" -eq 3 ] && [ "$BASE_MAX" -gt 8388608 ]; then
+    BASE_MAX=8388608
   fi
-  [ "$PROTO_CHOICE" -eq 1 ] && [ "$TCP_MAX" -gt 4194304 ] && TCP_MAX=4194304
+
+  CORE_MAX="$BASE_MAX"
+  TCP_MAX="$BASE_MAX"
+  # Pure hy2 mode: keep TCP conservative (4 MB) to reserve RAM for UDP
+  if [ "$PROTO_CHOICE" -eq 1 ] && [ "$TCP_MAX" -gt 4194304 ]; then
+    TCP_MAX=4194304
+  fi
 
   TOTAL_PAGES=$((RAM_KB / 4))
   TCP_MEM_MIN=$((TOTAL_PAGES / 8))
@@ -576,10 +512,11 @@ run_tuning() {
   PROTO_LABEL="Dual (hy2 + VLESS/TCP)"
   [ "$PROTO_CHOICE" -eq 1 ] && PROTO_LABEL="Pure hy2/UDP"
   [ "$PROTO_CHOICE" -eq 2 ] && PROTO_LABEL="Pure VLESS/TCP"
+  REG_LABEL="Asia-Pacific"
+  [ "$REGION_CHOICE" -eq 2 ] && REG_LABEL="US/EU"
 
-  SYSCTL_CONTENT="# Generated by vps-node-ops.sh (v3.2)
-# Role: ${ROLE_LABEL} | Proto: ${PROTO_LABEL} | V2bX: ${DET_V2BX}
-# HW: ${CPU_CORES}C/${RAM_MB}MB | BW: ${DETECTED_MBPS}M | Limit: ${USER_LIMIT}M | RTT: ${RTT_MS}ms"
+  SYSCTL_CONTENT="# Generated by vps-node-ops.sh (v3.3)
+# Role: ${ROLE_LABEL} | Proto: ${PROTO_LABEL} | Region: ${REG_LABEL} | HW: ${CPU_CORES}C/${RAM_MB}MB"
 
   append_sysctl "net.core.rmem_max" "$CORE_MAX"
   append_sysctl "net.core.wmem_max" "$CORE_MAX"
@@ -619,7 +556,7 @@ run_tuning() {
   fi
 
   hdr "即將套用的方案摘要"
-  printf '  角色 / 協議  : %s%s | %s%s\n' "$C_WHITE" "$ROLE_LABEL" "$PROTO_LABEL" "$C_RST"
+  printf '  角色 / 協議  : %s%s | %s | %s%s\n' "$C_WHITE" "$ROLE_LABEL" "$PROTO_LABEL" "$REG_LABEL" "$C_RST"
   printf '  UDP/Core上限 : %s%s MB%s | TCP單線上限: %s%s MB%s\n' "$C_GREEN" "$((CORE_MAX / 1048576))" "$C_RST" "$C_GREEN" "$((TCP_MAX / 1048576))" "$C_RST"
   printf '  隊列深度     : backlog=%s, somaxconn=%s\n' "$BACKLOG" "$SOMAXCONN"
   echo ""
@@ -718,11 +655,10 @@ rollback_tune() {
 detect_env
 echo ""
 printf '%s╔══════════════════════════════════════════════════╗%s\n' "$C_BCYAN" "$C_RST"
-printf '%s║%s  %sVPS 節點運維與卡頓診斷工具%s  %sv3.2%s                %s║%s\n' \
+printf '%s║%s  %sVPS 節點運維與卡頓診斷工具%s  %sv3.3%s                %s║%s\n' \
   "$C_BCYAN" "$C_RST" "$C_WHITE" "$C_RST" "$C_MAG" "$C_RST" "$C_BCYAN" "$C_RST"
 printf '%s╚══════════════════════════════════════════════════╝%s\n' "$C_BCYAN" "$C_RST"
 
-# Status block
 CC_CLR="$C_YELLOW"; [ "$CUR_CC" = "bbr" ] && CC_CLR="$C_GREEN"
 V2_STR="${C_DIM}未偵測${C_RST}"
 [ "$DET_V2BX" -eq 1 ] && V2_STR="${C_GREEN}運行中${C_RST} (${V2BX_CORES:-unknown})"
