@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# vps-node-ops.sh (v5.3 - Full Audit Hardening + Mimivo Relay / SOCKS5 / RateGate Native Awareness)
+# vps-node-ops.sh (v5.5 - Full Bugfix + Mimivo Relay/SOCKS5/RateGate + 24h Lightweight Blackbox Auto-Adapt)
 # Run: bash <(curl -fsSL "https://raw.githubusercontent.com/yauhim143-debug/vps-node-ops/refs/heads/main/vps-node-ops.sh?$(date +%s)")
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 SCRIPT_URL="https://raw.githubusercontent.com/yauhim143-debug/vps-node-ops/refs/heads/main/vps-node-ops.sh"
 CONF_FILE="/etc/sysctl.d/99-vps-node-ops.conf"
 BAK_DIR="/etc/sysctl.d/vps-node-ops-backup"
 V2BX_CONF="/etc/V2bX/config.json"
 V2BX_HY2_CONF="/etc/V2bX/hy2config.yaml"
+GUARD_BIN="/usr/local/sbin/vps-ops-guard.sh"
+GUARD_SVC="/etc/systemd/system/vps-ops-guard.service"
+GUARD_TMR="/etc/systemd/system/vps-ops-guard.timer"
+GUARD_LOG="/var/log/vps-ops-blackbox.log"
 
 # ==========================================================
 # Explicit Rich Color Palette (Overrides green-default terminals)
@@ -35,7 +41,6 @@ warn()  { printf '  %s[警告]%s %s%s%s\n' "$Y" "$R" "$W" "$*" "$R"; }
 bad()   { printf '  %s[嚴重]%s %s%s%s\n' "$E" "$R" "$W" "$*" "$R"; }
 hdr()   { printf '\n%s\n%s  %s%s\n%s\n' "$LINE" "$P" "$*" "$R" "$LINE"; }
 
-# EOF-safe & ANSI-clean prompt reader (avoids readline wrap bugs & 100% CPU loop on EOF)
 prompt_read() {
   local __var="$1" __prompt="$2"
   printf '%s' "$__prompt"
@@ -55,6 +60,11 @@ require_root() {
     return 1
   fi
   return 0
+}
+
+to_int() {
+  local v="${1:-}"
+  [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo "${2:-0}"
 }
 
 append_sysctl() {
@@ -79,7 +89,6 @@ apply_safe_dns() {
   require_root || return 1
   hdr "DNS 安全淨化（SSH 防斷聯 + 失敗自動回滾）"
 
-  # 1. systemd-resolved path (only if resolved is active AND /etc/resolv.conf actually uses it)
   if command -v systemctl >/dev/null 2>&1 \
      && systemctl is-active --quiet systemd-resolved 2>/dev/null \
      && resolv_uses_stub; then
@@ -116,7 +125,6 @@ EOF
     return 0
   fi
 
-  # 2. Non-resolved (or static /etc/resolv.conf) fallback: snapshot + test + auto-rollback
   local bak="/tmp/resolv.conf.vpsops.bak.$$"
   local was_link=0 link_target=""
   chattr -i /etc/resolv.conf 2>/dev/null || true
@@ -138,8 +146,13 @@ EOF
         rm -f "$bak"
       fi
     fi
-    chattr +i /etc/resolv.conf 2>/dev/null || true
-    done_ "已套用並鎖定純淨 DNS (1.1.1.1 / 8.8.8.8)，實測解析正常！"
+    # Do not chattr +i on relay-stack hosts (avoids breaking relay-init.sh which overwrites /etc/resolv.conf)
+    if [ "${DET_RELAY_STACK:-0}" -eq 0 ] && [ ! -f /usr/local/sbin/relay-apply.sh ]; then
+      chattr +i /etc/resolv.conf 2>/dev/null || true
+      done_ "已套用並鎖定純淨 DNS (1.1.1.1 / 8.8.8.8)，實測解析正常！"
+    else
+      done_ "已套用純淨 DNS (1.1.1.1 / 8.8.8.8)，保留可寫權限以相容中轉腳本！"
+    fi
   else
     rm -f /etc/resolv.conf
     if [ "$was_link" -eq 1 ] && [ -n "$link_target" ]; then
@@ -170,7 +183,7 @@ detect_env() {
   [ -z "$DEF_IFACE" ] && DEF_IFACE=$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')
   IFACE_MTU="1500"
   [ -n "$DEF_IFACE" ] && [ -r "/sys/class/net/${DEF_IFACE}/mtu" ] && \
-    IFACE_MTU=$(cat "/sys/class/net/${DEF_IFACE}/mtu" 2>/dev/null || echo "1500")
+    IFACE_MTU=$(to_int "$(cat "/sys/class/net/${DEF_IFACE}/mtu" 2>/dev/null)" 1500)
 
   SS_OUT=$(ss -tulnp 2>/dev/null || true)
   PS_COMM=$(ps -eo comm= 2>/dev/null || true)
@@ -179,16 +192,17 @@ detect_env() {
   DET_V2BX=0; DET_HY2=0; DET_TCP=0
   DET_RELAY=0; DET_RELAY_STACK=0; DET_MV_RELAY=0; DET_GEMINI_RELAY=0; RELAY_TAGS=""
   DET_SOCKS5=0; SOCKS5_TAGS=""
-  DET_RATEGATE=0; DET_MV_AGENT=0
+  DET_RATEGATE=0; DET_MV_AGENT=0; DET_GUARD=0
   V2BX_CORES=""; V2BX_UDP_CNT=0; V2BX_TCP_CNT=0
 
-  [ -f /etc/mv-agent.json ] || [ -x /usr/local/bin/mv-agent ] && DET_MV_AGENT=1
+  if [ -f /etc/mv-agent.json ] || [ -x /usr/local/bin/mv-agent ]; then DET_MV_AGENT=1; fi
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet vps-ops-guard.timer 2>/dev/null; then DET_GUARD=1; fi
 
   # 1. V2bX & proxy protocols
   if echo "$PS_COMM" | grep -qi '^V2bX$' || [ -r "$V2BX_CONF" ]; then
     DET_V2BX=1
-    V2BX_UDP_CNT=$(echo "$SS_OUT" | grep -i 'V2bX' | grep -ci '^udp' || true)
-    V2BX_TCP_CNT=$(echo "$SS_OUT" | grep -i 'V2bX' | grep -ci '^tcp' || true)
+    V2BX_UDP_CNT=$(to_int "$(echo "$SS_OUT" | grep -i 'V2bX' | grep -ci '^udp' || true)" 0)
+    V2BX_TCP_CNT=$(to_int "$(echo "$SS_OUT" | grep -i 'V2bX' | grep -ci '^tcp' || true)" 0)
     [ "$V2BX_UDP_CNT" -gt 0 ] && DET_HY2=1
     [ "$V2BX_TCP_CNT" -gt 0 ] && DET_TCP=1
     if [ -r "$V2BX_CONF" ]; then
@@ -326,13 +340,179 @@ archive_conflicting_sysctls() {
   fi
 }
 
-# Expected single-socket buffer ceiling by RAM tier (matches flow_switch_mode)
 expected_buf_ceiling() {
   if [ "$RAM_MB" -le 1200 ]; then echo 8388608
   elif [ "$RAM_MB" -le 2400 ]; then echo 12582912
   elif [ "$RAM_MB" -le 4800 ]; then echo 16777216
   elif [ "$RAM_MB" -le 9600 ]; then echo 33554432
   else echo 67108864
+  fi
+}
+
+# ==========================================================
+# Unattended 24h Lightweight Blackbox Guard (Pure /proc, <=20KB, Zero Restart)
+# ==========================================================
+install_blackbox_guard() {
+  require_root || return 1
+  cat > "$GUARD_BIN" <<'GUARD_EOF'
+#!/usr/bin/env bash
+# vps-ops-guard.sh — 5-min pure /proc blackbox + safe non-restarting auto-adapt (<=20KB rolling 24h log)
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
+
+STATE="/run/vps-ops-guard.state"
+LOG="/var/log/vps-ops-blackbox.log"
+CONF="/etc/sysctl.d/99-vps-node-ops.conf"
+
+RAM_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 1048576)
+AVAIL_KB=$(awk '/MemAvailable/ {print $2}' /proc/meminfo 2>/dev/null || echo 524288)
+RAM_MB=$((RAM_KB / 1024))
+FREE_PCT=$((AVAIL_KB * 100 / (RAM_KB + 1)))
+
+read -r UDP_R UDP_S < <(awk '/^Udp:/{if(n++) print $6, $7}' /proc/net/snmp 2>/dev/null || echo "0 0")
+read -r TCP_O TCP_R < <(awk '/^Tcp:/{if(n++) print $11, $13}' /proc/net/snmp 2>/dev/null || echo "0 0")
+UDP_R=${UDP_R:-0}; UDP_S=${UDP_S:-0}; TCP_O=${TCP_O:-0}; TCP_R=${TCP_R:-0}
+
+CT_PCT=0; CT_M=0
+if [ -r /proc/sys/net/netfilter/nf_conntrack_count ] && [ -r /proc/sys/net/netfilter/nf_conntrack_max ]; then
+  CT_C=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo 0)
+  CT_M=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo 0)
+  [ "$CT_M" -gt 0 ] && CT_PCT=$((CT_C * 100 / CT_M))
+fi
+
+PREV_UR=0; PREV_US=0; PREV_TO=0; PREV_TR=0
+if [ -r "$STATE" ]; then
+  read -r PREV_UR PREV_US PREV_TO PREV_TR < "$STATE" 2>/dev/null || true
+fi
+printf '%s %s %s %s\n' "$UDP_R" "$UDP_S" "$TCP_O" "$TCP_R" > "$STATE"
+[ "$PREV_TO" -eq 0 ] && [ "$PREV_UR" -eq 0 ] && exit 0
+
+D_UDP=$(( (UDP_R - PREV_UR) + (UDP_S - PREV_US) ))
+[ "$D_UDP" -lt 0 ] && D_UDP=0
+D_TO=$((TCP_O - PREV_TO)); [ "$D_TO" -lt 0 ] && D_TO=0
+D_TR=$((TCP_R - PREV_TR)); [ "$D_TR" -lt 0 ] && D_TR=0
+TCP_PCT="0.0"
+[ "$D_TO" -gt 200 ] && TCP_PCT=$(awk -v r="$D_TR" -v o="$D_TO" 'BEGIN{printf "%.1f", (r*100.0)/o}')
+
+ACTION="ok"
+
+# Hard safety ceiling by RAM (never OOM, never restarts V2bX/relay)
+if [ "$RAM_MB" -le 1200 ]; then MAX_BUF=6291456; MAX_CT=98304
+elif [ "$RAM_MB" -le 2400 ]; then MAX_BUF=8388608; MAX_CT=163840
+elif [ "$RAM_MB" -le 4800 ]; then MAX_BUF=16777216; MAX_CT=262144
+else MAX_BUF=33554432; MAX_CT=524288
+fi
+
+CUR_RMEM=$(sysctl -n net.core.rmem_max 2>/dev/null || echo 0)
+[[ "$CUR_RMEM" =~ ^[0-9]+$ ]] || CUR_RMEM=0
+[[ "$CT_M" =~ ^[0-9]+$ ]] || CT_M=0
+
+# 1. Safe UDP buffer step-up (+2MB, only on real kernel UDP drops & >=30% free RAM, zero service restart)
+if [ "$D_UDP" -gt 50 ] && [ "$FREE_PCT" -ge 30 ] && [ "$CUR_RMEM" -gt 0 ] && [ "$CUR_RMEM" -lt "$MAX_BUF" ]; then
+  NEW_BUF=$((CUR_RMEM + 2097152))
+  [ "$NEW_BUF" -gt "$MAX_BUF" ] && NEW_BUF="$MAX_BUF"
+  sysctl -w "net.core.rmem_max=${NEW_BUF}" "net.core.wmem_max=${NEW_BUF}" >/dev/null 2>&1 || true
+  if [ -f "$CONF" ]; then
+    if grep -q '^net\.core\.rmem_max' "$CONF"; then
+      sed -i -E "s/^net\.core\.rmem_max[[:space:]]*=.*/net.core.rmem_max = ${NEW_BUF}/" "$CONF"
+    else
+      echo "net.core.rmem_max = ${NEW_BUF}" >> "$CONF"
+    fi
+    if grep -q '^net\.core\.wmem_max' "$CONF"; then
+      sed -i -E "s/^net\.core\.wmem_max[[:space:]]*=.*/net.core.wmem_max = ${NEW_BUF}/" "$CONF"
+    else
+      echo "net.core.wmem_max = ${NEW_BUF}" >> "$CONF"
+    fi
+  fi
+  CUR_RMEM="$NEW_BUF"
+  ACTION="auto_buf->$((NEW_BUF / 1048576))MB"
+fi
+
+# 2. Safe Conntrack step-up (instantaneous, zero service restart)
+if [ "$CT_PCT" -ge 80 ] && [ "$FREE_PCT" -ge 25 ] && [ "$CT_M" -gt 0 ] && [ "$CT_M" -lt "$MAX_CT" ]; then
+  NEW_CT=$((CT_M + 32768))
+  [ "$NEW_CT" -gt "$MAX_CT" ] && NEW_CT="$MAX_CT"
+  sysctl -w "net.netfilter.nf_conntrack_max=${NEW_CT}" >/dev/null 2>&1 || true
+  if [ -f "$CONF" ]; then
+    if grep -q '^net\.netfilter\.nf_conntrack_max' "$CONF"; then
+      sed -i -E "s/^net\.netfilter\.nf_conntrack_max[[:space:]]*=.*/net.netfilter.nf_conntrack_max = ${NEW_CT}/" "$CONF"
+    else
+      echo "net.netfilter.nf_conntrack_max = ${NEW_CT}" >> "$CONF"
+    fi
+  fi
+  if [ "$ACTION" = "ok" ]; then
+    ACTION="auto_ct->${NEW_CT}"
+  else
+    ACTION="${ACTION},auto_ct->${NEW_CT}"
+  fi
+fi
+
+LOAD1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "0")
+printf '%s udp_drop=%s tcp_retrans=%s%% ct=%s%% free_ram=%s%% load=%s buf=%sMB act=%s\n' \
+  "$(date '+%m-%d %H:%M')" "$D_UDP" "$TCP_PCT" "$CT_PCT" "$FREE_PCT" "$LOAD1" "$((CUR_RMEM / 1048576))" "$ACTION" >> "$LOG"
+
+# Rolling 24h cap: max 288 lines (~18 KB), zero disk bloat
+if [ -f "$LOG" ]; then
+  LINES=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+  if [ "$LINES" -gt 288 ]; then
+    tail -n 288 "$LOG" > "${LOG}.tmp" && mv -f "${LOG}.tmp" "$LOG"
+  fi
+fi
+GUARD_EOF
+  chmod 755 "$GUARD_BIN"
+
+  cat > "$GUARD_SVC" <<EOF
+[Unit]
+Description=VPS Node Ops Lightweight 5-min Blackbox & Safe Auto-Adapt
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${GUARD_BIN}
+EOF
+  cat > "$GUARD_TMR" <<EOF
+[Unit]
+Description=Run VPS Node Ops Blackbox Guard every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=vps-ops-guard.service
+
+[Install]
+WantedBy=timers.target
+EOF
+  chmod 644 "$GUARD_SVC" "$GUARD_TMR"
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl enable --now vps-ops-guard.timer >/dev/null 2>&1 || true
+  "$GUARD_BIN" >/dev/null 2>&1 || true
+  done_ "已啟用無人值守 24h 黑盒自適配（Debian 原生 systemd timer，每 5 分鐘讀 /proc，日誌鎖死 <=20KB，絕不踢斷用戶）"
+}
+
+remove_blackbox_guard() {
+  require_root || return 1
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now vps-ops-guard.timer vps-ops-guard.service >/dev/null 2>&1 || true
+  fi
+  rm -f "$GUARD_TMR" "$GUARD_SVC" /etc/cron.d/vps-ops-guard "$GUARD_BIN" "$GUARD_LOG" /run/vps-ops-guard.state
+  command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload 2>/dev/null || true
+  done_ "已停用並清理無人值守黑盒巡檢。"
+}
+
+show_blackbox_summary() {
+  [ -r "$GUARD_LOG" ] || return 0
+  local lines max_udp max_ct min_ram adapts
+  lines=$(to_int "$(wc -l < "$GUARD_LOG" 2>/dev/null)" 0)
+  [ "$lines" -eq 0 ] && return 0
+  max_udp=$(awk '{for(i=1;i<=NF;i++) if($i~/^udp_drop=/){split($i,a,"="); if(a[2]+0>m) m=a[2]+0}} END{print m+0}' "$GUARD_LOG")
+  max_ct=$(awk '{for(i=1;i<=NF;i++) if($i~/^ct=/){split($i,a,"="); gsub(/%/,"",a[2]); if(a[2]+0>m) m=a[2]+0}} END{print m+0}' "$GUARD_LOG")
+  min_ram=$(awk 'BEGIN{m=100}{for(i=1;i<=NF;i++) if($i~/^free_ram=/){split($i,a,"="); gsub(/%/,"",a[2]); if(a[2]+0<m) m=a[2]+0}} END{print m+0}' "$GUARD_LOG")
+  adapts=$(to_int "$(grep -cv 'act=ok$' "$GUARD_LOG" 2>/dev/null || true)" 0)
+  info "過去 24h 黑盒 (${lines} 筆): 最大5分鐘UDP丟包=${max_udp} | Conntrack峰值=${max_ct}% | 最低剩餘內存=${min_ram}% | 自動微調=${adapts}次"
+  if [ "$adapts" -gt 0 ]; then
+    grep -v 'act=ok$' "$GUARD_LOG" 2>/dev/null | tail -n 3 | while IFS= read -r ln; do
+      printf '    %s↳ %s%s\n' "$Y" "$ln" "$R"
+    done
   fi
 }
 
@@ -344,12 +524,13 @@ flow_lag_diagnosis() {
   FIXABLE_ISSUES=0; ENV_ISSUES=0
   NEED_SYSCTL=0; NEED_CLEAN=0; NEED_FD=0; NEED_HY2_IG=0
 
-  # Sample UDP RcvbufErrors ($6) + SndbufErrors ($7), CPU (/proc/stat), and TCP nstat in one 3s window
+  # Sample UDP ($6/$7), TCP ($11/$13) from /proc/net/snmp + CPU from /proc/stat in one 3s window (zero nstat collision)
   read -r UDP_R1 UDP_S1 < <(awk '/^Udp:/{if(n++) print $6, $7}' /proc/net/snmp 2>/dev/null || echo "0 0")
+  read -r TCP_O1 TCP_R1 < <(awk '/^Tcp:/{if(n++) print $11, $13}' /proc/net/snmp 2>/dev/null || echo "0 0")
   read -r _ c_u1 c_n1 c_s1 c_i1 c_w1 c_q1 c_sq1 c_st1 _ < /proc/stat 2>/dev/null || true
-  command -v nstat >/dev/null 2>&1 && nstat -z TcpRetransSegs TcpOutSegs >/dev/null 2>&1 || true
   sleep 3
   read -r UDP_R2 UDP_S2 < <(awk '/^Udp:/{if(n++) print $6, $7}' /proc/net/snmp 2>/dev/null || echo "0 0")
+  read -r TCP_O2 TCP_R2 < <(awk '/^Tcp:/{if(n++) print $11, $13}' /proc/net/snmp 2>/dev/null || echo "0 0")
   read -r _ c_u2 c_n2 c_s2 c_i2 c_w2 c_q2 c_sq2 c_st2 _ < /proc/stat 2>/dev/null || true
 
   UDP_R_DELTA=$(( ${UDP_R2:-0} - ${UDP_R1:-0} ))
@@ -360,8 +541,8 @@ flow_lag_diagnosis() {
 
   # 1. Sysctl conflicts (including /etc/sysctl.conf)
   scan_sysctl_conflicts
-  CUR_RMEM=$(sysctl -n net.core.rmem_max 2>/dev/null || echo 0)
-  CUR_WMEM=$(sysctl -n net.core.wmem_max 2>/dev/null || echo 0)
+  CUR_RMEM=$(to_int "$(sysctl -n net.core.rmem_max 2>/dev/null)" 0)
+  CUR_WMEM=$(to_int "$(sysctl -n net.core.wmem_max 2>/dev/null)" 0)
 
   if [ "$CONFLICT_CNT" -gt 0 ]; then
     local clist="${CONFLICT_FILES[*]}"
@@ -393,7 +574,7 @@ flow_lag_diagnosis() {
     ok "3 秒新增 UDP 丟包: ${G}接收 ${UDP_R_DELTA} / 發送 ${UDP_S_DELTA}${T} (開機累計 R=${UDP_R2} S=${UDP_S2})"
   fi
 
-  # 4. Exact 3-sec CPU from /proc/stat (no extra vmstat wait)
+  # 4. Exact 3-sec CPU from /proc/stat
   local d_u=$(( ${c_u2:-0} - ${c_u1:-0} + ${c_n2:-0} - ${c_n1:-0} ))
   local d_s=$(( ${c_s2:-0} - ${c_s1:-0} + ${c_q2:-0} - ${c_q1:-0} + ${c_sq2:-0} - ${c_sq1:-0} ))
   local d_i=$(( ${c_i2:-0} - ${c_i1:-0} + ${c_w2:-0} - ${c_w1:-0} ))
@@ -422,31 +603,30 @@ flow_lag_diagnosis() {
     ENV_ISSUES=$((ENV_ISSUES + 1))
   fi
 
-  # 6. Live 3-sec TCP retransmits (aware of RateGate nft drop)
-  if command -v nstat >/dev/null 2>&1; then
-    R_OUT=$(nstat -z TcpRetransSegs TcpOutSegs 2>/dev/null)
-    R_SEG=$(echo "$R_OUT" | awk '/TcpRetransSegs/{print $2}')
-    O_SEG=$(echo "$R_OUT" | awk '/TcpOutSegs/{print $2}')
-    if [ "${O_SEG:-0}" -gt 50 ]; then
-      R_PCT=$(awk -v r="${R_SEG:-0}" -v o="$O_SEG" 'BEGIN{printf "%.2f", (r*100.0)/o}')
-      R_HIGH=$(awk -v r="${R_SEG:-0}" -v o="$O_SEG" 'BEGIN{print ((r*100.0)/o >= 3.0) ? 1 : 0}')
-      if [ "$R_HIGH" -eq 1 ]; then
-        if [ "$DET_RATEGATE" -eq 1 ]; then
-          warn "TCP 重傳率 ${R_PCT}% (${R_SEG}/${O_SEG})（註：本機已開 RateGate 限速，用戶觸頂時的合法限速丟包亦會計入）"
-        else
-          bad "TCP 重傳率偏高 ${R_PCT}% (${R_SEG}/${O_SEG}) → 外部線路丟包（非本機參數故障）"
-        fi
-        ENV_ISSUES=$((ENV_ISSUES + 1))
+  # 6. Live 3-sec TCP retransmits from /proc/net/snmp (zero nstat collision, RateGate-aware)
+  local o_seg=$(( ${TCP_O2:-0} - ${TCP_O1:-0} ))
+  local r_seg=$(( ${TCP_R2:-0} - ${TCP_R1:-0} ))
+  [ "$o_seg" -lt 0 ] && o_seg=0
+  [ "$r_seg" -lt 0 ] && r_seg=0
+  if [ "$o_seg" -gt 50 ]; then
+    R_PCT=$(awk -v r="$r_seg" -v o="$o_seg" 'BEGIN{printf "%.2f", (r*100.0)/o}')
+    R_HIGH=$(awk -v r="$r_seg" -v o="$o_seg" 'BEGIN{print ((r*100.0)/o >= 3.0) ? 1 : 0}')
+    if [ "$R_HIGH" -eq 1 ]; then
+      if [ "$DET_RATEGATE" -eq 1 ]; then
+        warn "TCP 重傳率 ${R_PCT}% (${r_seg}/${o_seg})（註：本機已開 RateGate 限速，用戶觸頂時的合法限速丟包亦會計入）"
       else
-        ok "TCP 重傳率 ${R_PCT}% (${R_SEG}/${O_SEG})"
+        bad "TCP 重傳率偏高 ${R_PCT}% (${r_seg}/${o_seg}) → 外部線路丟包（非本機參數故障）"
       fi
+      ENV_ISSUES=$((ENV_ISSUES + 1))
+    else
+      ok "TCP 重傳率 ${R_PCT}% (${r_seg}/${o_seg})"
     fi
   fi
 
   # 7. Conntrack usage
   if [ -r /proc/sys/net/netfilter/nf_conntrack_count ] && [ -r /proc/sys/net/netfilter/nf_conntrack_max ]; then
-    CT_C=$(cat /proc/sys/net/netfilter/nf_conntrack_count)
-    CT_M=$(cat /proc/sys/net/netfilter/nf_conntrack_max)
+    CT_C=$(to_int "$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)" 0)
+    CT_M=$(to_int "$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null)" 0)
     CT_PCT=$((CT_C * 100 / (CT_M + 1)))
     if [ "$CT_PCT" -ge 75 ]; then
       bad "轉發追蹤表 Conntrack 佔用 ${CT_PCT}% (${CT_C}/${CT_M})"
@@ -462,7 +642,7 @@ flow_lag_diagnosis() {
   # 8. L4 Relay, SOCKS5 TPROXY & RateGate health checks
   if [ "$DET_RELAY" -eq 1 ]; then
     local ip_fwd
-    ip_fwd=$(sysctl -n net.ipv4.ip_forward 2>/dev/null || echo 0)
+    ip_fwd=$(to_int "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" 0)
     if [ "$ip_fwd" -ne 1 ]; then
       bad "偵測到中轉 (${RELAY_TAGS}) 但 net.ipv4.ip_forward=0，轉發已中斷！"
       FIXABLE_ISSUES=$((FIXABLE_ISSUES + 1)); NEED_SYSCTL=1
@@ -505,7 +685,7 @@ flow_lag_diagnosis() {
     ok "本地限速表 (nft inet mv_rategate) 運行中，調優將完整保留規則"
   fi
 
-  # 9. V2bX limits & hy2config.yaml check (handles unlimited & case-insensitive/commented lines)
+  # 9. V2bX limits & hy2config.yaml check
   if [ "$DET_V2BX" -eq 1 ]; then
     V2_PID=$(pgrep -x V2bX 2>/dev/null | head -n 1 || true)
     if [ -n "$V2_PID" ] && [ -r "/proc/${V2_PID}/limits" ]; then
@@ -525,14 +705,15 @@ flow_lag_diagnosis() {
     fi
   fi
 
-  # 10. MTU check
-  MTU_P=$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || echo 0)
+  # 10. MTU & 24h Blackbox summary
+  MTU_P=$(to_int "$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null)" 0)
   if [ "$IFACE_MTU" -lt 1500 ] && [ "$MTU_P" -eq 0 ]; then
     warn "網卡 MTU=${IFACE_MTU} 且未開路徑探測，住宅寬頻易分片卡頓"
     FIXABLE_ISSUES=$((FIXABLE_ISSUES + 1)); NEED_SYSCTL=1
   else
     ok "網卡 MTU=${IFACE_MTU} (路徑探測=${MTU_P})"
   fi
+  show_blackbox_summary
 
   echo ""
   if [ "$FIXABLE_ISSUES" -eq 0 ] && [ "$ENV_ISSUES" -eq 0 ]; then
@@ -565,7 +746,7 @@ flow_lag_diagnosis() {
         done_ "已提高 V2bX 連接上限至 1048576"
       fi
       if [ "$NEED_HY2_IG" -eq 1 ] && [ -w "$V2BX_HY2_CONF" ]; then
-        cp -f "$V2BX_HY2_CONF" "${V2BX_HY2_CONF}.bak"
+        [ ! -f "${V2BX_HY2_CONF}.bak" ] && cp -f "$V2BX_HY2_CONF" "${V2BX_HY2_CONF}.bak"
         sed -i -E 's/^([[:space:]]*ignoreClientBandwidth:[[:space:]]*)[Ff][Aa][Ll][Ss][Ee]/\1true/' "$V2BX_HY2_CONF"
         done_ "已修正 hy2config.yaml 為 ignoreClientBandwidth: true"
       fi
@@ -617,7 +798,6 @@ flow_switch_mode() {
   REGION_CHOICE="${reg_choice:-1}"
   [ "$REGION_CHOICE" != "2" ] && REGION_CHOICE=1
 
-  # Auto-load nf_conntrack BEFORE append_sysctl if Relay or SOCKS5 TPROXY is active
   if [ "$ROLE_CHOICE" -eq 2 ] || [ "$DET_RELAY" -eq 1 ] || [ "$DET_SOCKS5" -eq 1 ]; then
     modprobe nf_conntrack 2>/dev/null || true
     if [ -d /etc/modules-load.d ]; then
@@ -638,7 +818,6 @@ flow_switch_mode() {
   TCP_MAX="$BASE_MAX"
   [ "$PROTO_CHOICE" -eq 1 ] && [ "$TCP_MAX" -gt 4194304 ] && TCP_MAX=4194304
 
-  # Dynamic page size (safe on ARM64 64KB-page kernels)
   local page_bytes page_kb
   page_bytes=$(getconf PAGESIZE 2>/dev/null || echo 4096)
   page_kb=$((page_bytes / 1024))
@@ -658,7 +837,7 @@ flow_switch_mode() {
   PROTO_LABEL="雙協議"; [ "$PROTO_CHOICE" -eq 1 ] && PROTO_LABEL="純hy2"; [ "$PROTO_CHOICE" -eq 2 ] && PROTO_LABEL="純VLESS/TCP"
   REG_LABEL="低延遲"; [ "$REGION_CHOICE" -eq 2 ] && REG_LABEL="高延遲"
 
-  SYSCTL_CONTENT="# Generated by vps-node-ops.sh (v5.3)
+  SYSCTL_CONTENT="# Generated by vps-node-ops.sh (v5.5)
 # ${ROLE_LABEL} | ${PROTO_LABEL} | ${REG_LABEL} | ${CPU_CORES}C/${RAM_MB}MB | Page=${page_kb}KB"
   append_sysctl "net.core.rmem_max" "$CORE_MAX"
   append_sysctl "net.core.wmem_max" "$CORE_MAX"
@@ -685,12 +864,16 @@ flow_switch_mode() {
     append_sysctl "net.ipv4.tcp_congestion_control" "bbr"
   fi
   if [ "$ROLE_CHOICE" -eq 2 ] || [ "$DET_RELAY" -eq 1 ] || [ "$DET_SOCKS5" -eq 1 ]; then
+    # IPv4 forwarding ONLY (do NOT set net.ipv6.conf.all.forwarding=1 to avoid breaking SLAAC RA!)
     if [ "$ROLE_CHOICE" -eq 2 ] || [ "$DET_RELAY" -eq 1 ]; then
       append_sysctl "net.ipv4.ip_forward" "1"
-      append_sysctl "net.ipv6.conf.all.forwarding" "1"
     fi
     CT_TARGET=$((RAM_MB * 32))
-    [ "$CT_TARGET" -lt 131072 ] && CT_TARGET=131072
+    if [ "$RAM_MB" -le 1200 ]; then
+      [ "$CT_TARGET" -lt 65536 ] && CT_TARGET=65536
+    else
+      [ "$CT_TARGET" -lt 131072 ] && CT_TARGET=131072
+    fi
     [ "$CT_TARGET" -gt 524288 ] && CT_TARGET=524288
     append_sysctl "net.netfilter.nf_conntrack_max" "$CT_TARGET"
     append_sysctl "net.netfilter.nf_conntrack_tcp_timeout_established" "1800"
@@ -706,7 +889,6 @@ flow_switch_mode() {
   chmod 644 "$CONF_FILE"
   sysctl -p "$CONF_FILE" >/dev/null 2>&1 || sysctl --system >/dev/null 2>&1 || true
 
-  # If switched to non-relay AND no active relay/container/VPN/SOCKS5 interfaces, clean up residual ip_forward
   if [ "$ROLE_CHOICE" -ne 2 ] && [ "$DET_RELAY" -eq 0 ] && [ "$DET_SOCKS5" -eq 0 ]; then
     if ! ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -Eq '^(docker|br-|wg|tun|warp)'; then
       grep -ERq '^[[:space:]]*net\.ipv4\.ip_forward[[:space:]]*=[[:space:]]*1' /etc/sysctl.conf /etc/sysctl.d/ 2>/dev/null \
@@ -779,6 +961,15 @@ flow_new_vps() {
   tip "第 5 步：自動配置最佳網絡緩衝與隊列"
   detect_env
   flow_switch_mode
+
+  echo ""
+  tip "第 6 步：是否開啟「無人值守 24h 黑盒自適配」？（每 5 分鐘讀 /proc，遇丟包自動安全升緩衝、絕不踢斷用戶）"
+  local s6=""
+  prompt_read s6 "${C}  開啟無人值守自適配？[Y/n]: ${R}" || return 0
+  if [ "${s6:-Y}" = "y" ] || [ "${s6:-Y}" = "Y" ]; then
+    install_blackbox_guard
+  fi
+
   install_ops_alias
   show_ops_urls
 }
@@ -829,7 +1020,7 @@ flow_toolbox() {
     printf '  %s2)%s %sPing 中國三網延遲%s       %s(電信/聯通/移動 6 地實測 + Itdog 連結)%s\n' "$C" "$R" "$W" "$R" "$T" "$R"
     printf '  %s3)%s %s中國三網回程線路測試%s    %s(查看是否 CN2 / 9929 / CMIN2 / 繞路)%s\n' "$C" "$R" "$W" "$R" "$T" "$R"
     printf '  %s4)%s %s伺服器雙向帶寬測速%s      %s(Cloudflare 50MB 下載 + 10MB 上傳)%s\n' "$C" "$R" "$W" "$R" "$T" "$R"
-    printf '  %s5)%s %s系統小開關%s              %s(SSH 安全 DNS 淨化 / IPv4 優先 / 裝 BBR v3)%s\n' "$C" "$R" "$W" "$R" "$T" "$R"
+    printf '  %s5)%s %s系統小開關與黑盒巡檢%s    %s(安全 DNS / IPv4 優先 / BBR v3 / 無人值守自適配)%s\n' "$C" "$R" "$W" "$R" "$T" "$R"
     printf '  %s0)%s %s返回主選單%s\n\n' "$B" "$R" "$T" "$R"
 
     local tc=""
@@ -866,13 +1057,15 @@ flow_toolbox() {
         pause
         ;;
       5)
-        hdr "系統小開關"
+        hdr "系統小開關與黑盒巡檢"
         printf '  %s1)%s %sSSH 安全版 DNS 淨化 (DoT 優先 + 失敗自動回滾防斷聯)%s\n' "$C" "$R" "$W" "$R"
         printf '  %s2)%s %s設定 IPv4 優先 (/etc/gai.conf)%s\n' "$C" "$R" "$W" "$R"
         printf '  %s3)%s %s安裝 XanMod + BBR v3 別名%s\n' "$C" "$R" "$W" "$R"
+        printf '  %s4)%s %s開啟無人值守 24h 黑盒自適配 (免常駐 SSH，遇丟包安全升緩衝)%s\n' "$C" "$R" "$W" "$R"
+        printf '  %s5)%s %s停用並清理無人值守黑盒巡檢%s\n' "$C" "$R" "$W" "$R"
         printf '  %s0)%s %s返回%s\n' "$B" "$R" "$T" "$R"
         local sc=""
-        prompt_read sc "${C}請選擇 [0-3]: ${R}" || continue
+        prompt_read sc "${C}請選擇 [0-5]: ${R}" || continue
         case "$sc" in
           1) apply_safe_dns ;;
           2)
@@ -883,6 +1076,8 @@ flow_toolbox() {
             } ;;
           3)
             require_root && bash <(curl -fsSL "https://raw.githubusercontent.com/Eric86777/vps-tcp-tune/main/install-alias.sh?$(date +%s)") ;;
+          4) install_blackbox_guard ;;
+          5) remove_blackbox_guard ;;
         esac
         pause
         ;;
@@ -895,7 +1090,17 @@ install_ops_alias() {
   if [ "$(id -u)" -eq 0 ] && [ -d /usr/local/bin ]; then
     cat > /usr/local/bin/ops <<EOF
 #!/usr/bin/env bash
-exec bash <(curl -fsSL "${SCRIPT_URL}?\$(date +%s)") "\$@"
+TMP="/tmp/vps-ops-run.\$\$.sh"
+if curl -fsSL --max-time 15 "${SCRIPT_URL}?\$(date +%s)" -o "\$TMP" && [ -s "\$TMP" ]; then
+  bash "\$TMP" "\$@"
+  rc=\$?
+  rm -f "\$TMP"
+  exit \$rc
+else
+  rm -f "\$TMP"
+  printf '\033[1;91m[錯誤]\033[0m 下載腳本失敗（請檢查伺服器 DNS 或 GitHub 連線）。\n' >&2
+  exit 1
+fi
 EOF
     chmod 755 /usr/local/bin/ops
     local rc
@@ -935,7 +1140,7 @@ while true; do
   detect_env
   [ -t 1 ] && clear
   echo "$LINE"
-  printf '  %sVPS 節點智能運維嚮導%s  %sv5.3%s\n' "$W" "$R" "$P" "$R"
+  printf '  %sVPS 節點智能運維嚮導%s  %sv5.5%s\n' "$W" "$R" "$P" "$R"
   echo "$LINE"
 
   CC_CLR="$Y"; [ "$CUR_CC" = "bbr" ] && CC_CLR="$G"
@@ -943,25 +1148,27 @@ while true; do
   RELAY_STR="${T}無${R}"; [ "$DET_RELAY" -eq 1 ] && RELAY_STR="${Y}${RELAY_TAGS:-開}${R}"
   S5_STR="${T}無${R}"; [ "$DET_SOCKS5" -eq 1 ] && S5_STR="${C}${SOCKS5_TAGS:-開}${R}"
   RG_STR="${T}無${R}"; [ "$DET_RATEGATE" -eq 1 ] && RG_STR="${P}RateGate${R}"
+  GD_STR="${T}關${R}"; [ "$DET_GUARD" -eq 1 ] && GD_STR="${G}24h開${R}"
 
   printf '  %s機器%s : %s%sC / %sMB%s  |  %s%s%s  |  %s%s+%s%s  |  %sMTU %s%s\n' \
     "$B" "$R" "$W" "$CPU_CORES" "$RAM_MB" "$R" "$T" "$KERNEL_VER" "$R" "$CC_CLR" "$CUR_CC" "$CUR_QDISC" "$R" "$T" "$IFACE_MTU" "$R"
-  printf '  %s狀態%s : 代理 %s  |  %shy2=%s TCP=%s%s  |  中轉 %s  |  SOCKS5 %s  |  限速 %s\n' \
-    "$B" "$R" "$SVC_STR" "$T" "$DET_HY2" "$DET_TCP" "$R" "$RELAY_STR" "$S5_STR" "$RG_STR"
+  printf '  %s狀態%s : 代理 %s  |  中轉 %s  |  SOCKS5 %s  |  限速 %s  |  黑盒 %s\n' \
+    "$B" "$R" "$SVC_STR" "$RELAY_STR" "$S5_STR" "$RG_STR" "$GD_STR"
+  [ "$(id -u)" -ne 0 ] && warn "目前為非 root 執行，部分防火牆與中轉狀態無法讀取（建議改用 sudo）。"
 
   printf '\n%s  請問這台機器現在要做什麼？%s\n\n' "$Y" "$R"
 
   printf '  %s[1]%s %s老機卡頓診斷與一鍵修復%s  %s★ 推薦%s\n' "$C" "$R" "$W" "$R" "$Y" "$R"
-  printf '      %s抓出 UDP 丟包、舊參數衝突、V2bX/中轉/SOCKS5 瓶頸，確認後自動修復%s\n\n' "$T" "$R"
+  printf '      %s抓出 UDP 丟包、舊參數衝突、V2bX/中轉/SOCKS5 瓶頸與 24h 黑盒紀錄%s\n\n' "$T" "$R"
 
   printf '  %s[2]%s %s新機開局一條龍%s\n' "$C" "$R" "$W" "$R"
-  printf '      %s引導安裝依賴 → IPv4/安全DNS → 可選 BBR v3 → V2bX → 自動調優 → 上線網址%s\n\n' "$T" "$R"
+  printf '      %s依賴 → IPv4/安全DNS → BBR v3 → V2bX → 自動調優 → 黑盒自適配%s\n\n' "$T" "$R"
 
   printf '  %s[3]%s %s切換協議或用途%s  %s(hy2 ↔ VLESS ｜ 落地 / 中轉 / 住宅寬頻)%s\n' "$C" "$R" "$W" "$R" "$P" "$R"
   printf '      %s3 步引導重算最佳緩衝與隊列，完成後自動重啟代理服務%s\n\n' "$T" "$R"
 
   printf '  %s[4]%s %s網路與 IP 檢測工具箱%s\n' "$C" "$R" "$W" "$R"
-  printf '      %sIP 質量簡單檢測 / Ping 中國三網延遲 / 回程線路 / 雙向測速 / DNS開關%s\n\n' "$T" "$R"
+  printf '      %sIP 質量檢測 / 三網延遲 / 回程線路 / 雙向測速 / 無人值守黑盒開關%s\n\n' "$T" "$R"
 
   echo "$LINE"
   printf '  %s[9]%s %s安裝快捷命令 ops / 還原默認%s      %s[0]%s %s退出%s\n\n' "$B" "$R" "$T" "$R" "$B" "$R" "$T" "$R"
@@ -979,11 +1186,26 @@ while true; do
       echo ""
       al=""
       prompt_read al "${C}  安裝快捷指令 ops (以後打 ops 即可打開)? [Y/n]: ${R}" || continue
-      [ "${al:-Y}" = "y" ] || [ "${al:-Y}" = "Y" ] && install_ops_alias
+      if [ "${al:-Y}" = "y" ] || [ "${al:-Y}" = "Y" ]; then install_ops_alias; fi
       rb=""
       prompt_read rb "${Y}  需要移除本腳本調優配置並還原嗎? [y/N]: ${R}" || continue
       if [ "${rb:-N}" = "y" ] || [ "${rb:-N}" = "Y" ]; then
-        require_root && rm -f "$CONF_FILE" /etc/modules-load.d/vps-node-ops-conntrack.conf && sysctl --system >/dev/null 2>&1 && done_ "已移除本腳本配置（部分內核參數將於重啟後恢復預設）"
+        if require_root; then
+          rm -f "$CONF_FILE" /etc/modules-load.d/vps-node-ops-conntrack.conf
+          # Protect relay hosts from losing ip_forward=1 after reboot
+          if [ "$DET_RELAY" -eq 1 ]; then
+            latest_relay_bak=$(ls -1t "${BAK_DIR}"/99-relay-tuning.conf.* 2>/dev/null | head -n 1 || true)
+            if [ -n "$latest_relay_bak" ]; then
+              cp -f "$latest_relay_bak" /etc/sysctl.d/99-relay-tuning.conf
+              done_ "已還原中轉專屬配置 /etc/sysctl.d/99-relay-tuning.conf（保留 ip_forward=1）"
+            else
+              printf 'net.ipv4.ip_forward = 1\n' > /etc/sysctl.d/99-relay-forward-keep.conf
+              done_ "已寫入 99-relay-forward-keep.conf 以保護中轉轉發不被重啟關閉"
+            fi
+          fi
+          sysctl --system >/dev/null 2>&1 || true
+          done_ "已移除本腳本配置（部分內核參數將於重啟後恢復預設）"
+        fi
       fi
       pause
       ;;
