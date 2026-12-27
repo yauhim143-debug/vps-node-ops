@@ -1,72 +1,54 @@
 #!/usr/bin/env bash
-# vps-node-ops.sh (v3.3 - Streamlined)
-# All-in-one VPS Provisioning, V2bX/Xboard Lag Diagnostics, and Network Ops Tool.
+# vps-node-ops.sh (v4.0 - Simple & Automated Edition)
 # Run: bash <(curl -fsSL "https://raw.githubusercontent.com/yauhim143-debug/vps-node-ops/refs/heads/main/vps-node-ops.sh?$(date +%s)")
 
+SCRIPT_URL="https://raw.githubusercontent.com/yauhim143-debug/vps-node-ops/refs/heads/main/vps-node-ops.sh"
 CONF_FILE="/etc/sysctl.d/99-vps-node-ops.conf"
 BAK_DIR="/etc/sysctl.d/vps-node-ops-backup"
 V2BX_CONF="/etc/V2bX/config.json"
 V2BX_HY2_CONF="/etc/V2bX/hy2config.yaml"
 
 # ==========================================================
-# ANSI Color Palette (auto-disabled if non-TTY or NO_COLOR)
+# Clean ANSI Colors
 # ==========================================================
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
-  C_RST=$'\033[0m'
-  C_BOLD=$'\033[1m'
-  C_DIM=$'\033[2m'
-  C_CYAN=$'\033[36m'
-  C_BCYAN=$'\033[1;36m'
-  C_BLUE=$'\033[34m'
-  C_GREEN=$'\033[1;32m'
-  C_YELLOW=$'\033[1;33m'
-  C_RED=$'\033[1;31m'
-  C_WHITE=$'\033[1;37m'
-  C_MAG=$'\033[1;35m'
+  R=$'\033[0m'
+  D=$'\033[2m'
+  W=$'\033[1;37m'
+  C=$'\033[1;36m'
+  G=$'\033[1;32m'
+  Y=$'\033[1;33m'
+  E=$'\033[1;31m'
+  M=$'\033[1;35m'
 else
-  C_RST=""; C_BOLD=""; C_DIM=""; C_CYAN=""; C_BCYAN=""
-  C_BLUE=""; C_GREEN=""; C_YELLOW=""; C_RED=""; C_WHITE=""; C_MAG=""
+  R=""; D=""; W=""; C=""; G=""; Y=""; E=""; M=""
 fi
 
-ok()   { printf '%s[OK]%s %s\n' "$C_GREEN" "$C_RST" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$C_CYAN" "$C_RST" "$*"; }
-warn() { printf '%s[警告]%s %s\n' "$C_YELLOW" "$C_RST" "$*"; }
-err()  { printf '%s[錯誤]%s %s\n' "$C_RED" "$C_RST" "$*"; }
-hdr()  { printf '\n%s── %s ──%s\n' "$C_BCYAN" "$*" "$C_RST"; }
-
-# ==========================================================
-# Helper Functions
-# ==========================================================
-append_sysctl() {
-  local key="$1"
-  local val="$2"
-  local path="/proc/sys/${key//./\/}"
-  if [ -e "$path" ]; then
-    SYSCTL_CONTENT="${SYSCTL_CONTENT}
-${key} = ${val}"
-  fi
-}
+ok()    { printf '  %s[正常]%s %s\n' "$G" "$R" "$*"; }
+done_() { printf '%s[完成]%s %s\n' "$G" "$R" "$*"; }
+info()  { printf '%s[資訊]%s %s\n' "$C" "$R" "$*"; }
+warn()  { printf '  %s[警告]%s %s\n' "$Y" "$R" "$*"; }
+bad()   { printf '  %s[嚴重]%s %s\n' "$E" "$R" "$*"; }
+hdr()   { printf '\n%s━━ %s ━━%s\n' "$C" "$*" "$R"; }
+pause() { echo ""; read -r -p "${D}按 Enter 返回主選單...${R}" _; }
 
 require_root() {
   if [ "$(id -u)" -ne 0 ]; then
-    err "此操作需要 root 權限，請執行: sudo bash $0"
+    printf '%s[錯誤]%s 需要 root 權限，請使用 sudo 執行。\n' "$E" "$R"
     return 1
   fi
   return 0
 }
 
-show_ops_urls() {
-  PUB_IP=$(curl -sS --max-time 4 https://api.ipify.org 2>/dev/null || echo "<伺服器IP>")
-  hdr "上線常用網址與收尾 Checklist"
-  printf '  %s本機公網 IP%s     : %s%s%s\n' "$C_DIM" "$C_RST" "$C_WHITE" "$PUB_IP" "$C_RST"
-  printf '  %s[ ] 1. Itdog 測延遲%s : %shttps://www.itdog.cn/ping/%s%s\n' "$C_CYAN" "$C_RST" "$C_WHITE" "$PUB_IP" "$C_RST"
-  printf '  %s[ ] 2. Cloudflare%s  : %shttps://dash.cloudflare.com/%s\n' "$C_CYAN" "$C_RST" "$C_WHITE" "$C_RST"
-  printf '  %s[ ] 3. Xboard 面板%s : 添加節點、填寫伺服器價格\n' "$C_CYAN" "$C_RST"
-  printf '  %s[ ] 4. hy2 建議%s    : 檢查 %s 中 ignoreClientBandwidth 是否為 true\n' "$C_CYAN" "$C_RST" "$V2BX_HY2_CONF"
+append_sysctl() {
+  local key="$1" val="$2"
+  local path="/proc/sys/${key//./\/}"
+  [ -e "$path" ] && SYSCTL_CONTENT="${SYSCTL_CONTENT}
+${key} = ${val}"
 }
 
 # ==========================================================
-# Environment & V2bX Auto-Detection (Read-Only, Zero Secrets)
+# Auto-Detect Hardware, V2bX & Active Proxy/Relay Services
 # ==========================================================
 detect_env() {
   CPU_CORES=$(nproc 2>/dev/null || echo 1)
@@ -75,17 +57,15 @@ detect_env() {
   SWAP_MB=$(awk '/SwapTotal/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)
   KERNEL_VER=$(uname -r)
 
-  AVAIL_CC=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || echo "")
   CUR_CC=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo "unknown")
   CUR_QDISC=$(sysctl -n net.core.default_qdisc 2>/dev/null || echo "unknown")
   HAS_BBR=0
-  echo "$AVAIL_CC" | grep -qw "bbr" && HAS_BBR=1
+  sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw "bbr" && HAS_BBR=1
 
   DEF_IFACE=$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')
   IFACE_MTU="1500"
-  if [ -n "$DEF_IFACE" ] && [ -r "/sys/class/net/${DEF_IFACE}/mtu" ]; then
+  [ -n "$DEF_IFACE" ] && [ -r "/sys/class/net/${DEF_IFACE}/mtu" ] && \
     IFACE_MTU=$(cat "/sys/class/net/${DEF_IFACE}/mtu" 2>/dev/null || echo "1500")
-  fi
 
   SS_OUT=$(ss -tulnp 2>/dev/null || true)
   PS_OUT=$(ps -eo comm,args 2>/dev/null || true)
@@ -112,14 +92,44 @@ detect_env() {
   echo "$SS_OUT" | grep -Eqi '^udp.*(hysteria|sing-box|xray|tuic)' && DET_HY2=1
   echo "$PS_OUT" | grep -Eqi 'xray|v2ray|sing-box|snell|trojan|ss-server|shadowsocks' && DET_TCP=1
   echo "$PS_OUT" | grep -Eqi 'realm|gost|brook|ehco|haproxy|socat' && DET_RELAY=1
+
+  # Detect active systemd proxy/relay services for auto-restart
+  ACTIVE_SVCS=""
+  if command -v systemctl >/dev/null 2>&1; then
+    for s in V2bX realm gost sing-box xray hysteria-server snell; do
+      if systemctl is-active --quiet "$s" 2>/dev/null; then
+        ACTIVE_SVCS="${ACTIVE_SVCS} ${s}"
+      fi
+    done
+  fi
+  ACTIVE_SVCS=$(echo "$ACTIVE_SVCS" | sed 's/^ //')
 }
 
 # ==========================================================
-# Scan & Archive Conflicting Sysctl Files
+# Auto-Restart Active Proxy/Relay Services
+# ==========================================================
+auto_restart_services() {
+  [ -z "$ACTIVE_SVCS" ] && return 0
+  echo ""
+  read -r -p "${C}是否自動重啟服務 (${W}${ACTIVE_SVCS}${C}) 讓新緩衝立即生效？[Y/n]: ${R}" RS
+  RS="${RS:-Y}"
+  if [ "$RS" = "y" ] || [ "$RS" = "Y" ]; then
+    for s in $ACTIVE_SVCS; do
+      systemctl restart "$s" 2>/dev/null || true
+      if systemctl is-active --quiet "$s" 2>/dev/null; then
+        done_ "已重啟 ${s} (運行正常)"
+      else
+        printf '%s[警告]%s %s 重啟後未處於 active 狀態，請檢查日誌。\n' "$Y" "$R" "$s"
+      fi
+    done
+  fi
+}
+
+# ==========================================================
+# Conflict Scan & Silent Clean
 # ==========================================================
 scan_sysctl_conflicts() {
-  CONFLICT_FILES=""
-  CONFLICT_CNT=0
+  CONFLICT_FILES=""; CONFLICT_CNT=0
   for f in /etc/sysctl.d/*.conf; do
     [ -f "$f" ] || continue
     [ "$f" = "$CONF_FILE" ] && continue
@@ -136,183 +146,55 @@ archive_conflicting_sysctls() {
     mkdir -p "$BAK_DIR"
     for f in $CONFLICT_FILES; do
       mv -f "$f" "${BAK_DIR}/$(basename "$f").$(date +%Y%m%d%H%M%S)"
-      ok "已歸檔衝突配置: $f -> ${BAK_DIR}/"
+      done_ "已歸檔衝突文件: $(basename "$f")"
     done
   fi
 }
 
 # ==========================================================
-# Built-in BBR Script Favorites (#1, #5, #7, #20, #24)
-# ==========================================================
-run_dns_purify() {
-  require_root || return 1
-  hdr "DNS 淨化 / 抗污染 (對應 bbr #5)"
-  printf '%s當前 /etc/resolv.conf:%s\n' "$C_DIM" "$C_RST"
-  grep -E '^nameserver' /etc/resolv.conf 2>/dev/null || echo "  (空)"
-  echo ""
-  printf '  %s1)%s 鎖定國外純淨 DNS (1.1.1.1 + 8.8.8.8，防 DHCP 覆寫)\n' "$C_WHITE" "$C_RST"
-  printf '  %s2)%s 鎖定國內 DNS (223.5.5.5 + 119.29.29.29，防 DHCP 覆寫)\n' "$C_WHITE" "$C_RST"
-  printf '  %s3)%s 解鎖 /etc/resolv.conf 並還原備份\n' "$C_WHITE" "$C_RST"
-  printf '  %s0)%s 返回\n' "$C_DIM" "$C_RST"
-  read -r -p "${C_BCYAN}請選擇 [0-3]: ${C_RST}" dns_c
-  case "$dns_c" in
-    1|2)
-      chattr -i /etc/resolv.conf 2>/dev/null || true
-      [ -f /etc/resolv.conf ] && [ ! -f /etc/resolv.conf.vpsops.bak ] && cp -f /etc/resolv.conf /etc/resolv.conf.vpsops.bak
-      rm -f /etc/resolv.conf
-      if [ "$dns_c" = "1" ]; then
-        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:2 attempts:2 rotate\n' > /etc/resolv.conf
-      else
-        printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\noptions timeout:2 attempts:2 rotate\n' > /etc/resolv.conf
-      fi
-      chattr +i /etc/resolv.conf 2>/dev/null || true
-      ok "已更新並鎖定 /etc/resolv.conf。"
-      ;;
-    3)
-      chattr -i /etc/resolv.conf 2>/dev/null || true
-      if [ -f /etc/resolv.conf.vpsops.bak ]; then
-        mv -f /etc/resolv.conf.vpsops.bak /etc/resolv.conf
-        ok "已解鎖並還原 /etc/resolv.conf。"
-      else
-        ok "已解除 /etc/resolv.conf 鎖定。"
-      fi
-      ;;
-    *) ;;
-  esac
-}
-
-run_ipv4_priority() {
-  require_root || return 1
-  hdr "IPv4 / IPv6 優先級設置 (對應 bbr #7 / 原第一腳本)"
-  printf '  %s1)%s 設置 IPv4 優先 (推薦：避免 Google 跳驗證碼與雙棧異常)\n' "$C_WHITE" "$C_RST"
-  printf '  %s2)%s 恢復系統默認 (IPv6 優先)\n' "$C_WHITE" "$C_RST"
-  printf '  %s0)%s 返回\n' "$C_DIM" "$C_RST"
-  read -r -p "${C_BCYAN}請選擇 [0-2，默認 1]: ${C_RST}" ip_c
-  ip_c="${ip_c:-1}"
-  case "$ip_c" in
-    1)
-      touch /etc/gai.conf
-      if grep -q '^precedence ::ffff:0:0/96  100' /etc/gai.conf 2>/dev/null; then
-        ok "/etc/gai.conf 已是 IPv4 優先。"
-      else
-        sed -i '/precedence ::ffff:0:0\/96/d' /etc/gai.conf
-        echo 'precedence ::ffff:0:0/96  100' >> /etc/gai.conf
-        ok "已設定 IPv4 優先 (/etc/gai.conf)。"
-      fi
-      ;;
-    2)
-      [ -f /etc/gai.conf ] && sed -i '/precedence ::ffff:0:0\/96/d' /etc/gai.conf
-      ok "已恢復系統默認優先級。"
-      ;;
-    *) ;;
-  esac
-}
-
-run_speedtest() {
-  hdr "伺服器帶寬測速 (對應 bbr #20)"
-  printf '  %s1)%s 快速雙向測速 (Cloudflare 50MB 下載 + 10MB 上傳，免安裝)\n' "$C_WHITE" "$C_RST"
-  printf '  %s2)%s 運行官方 Ookla speedtest (若已安裝)\n' "$C_WHITE" "$C_RST"
-  printf '  %s0)%s 返回\n' "$C_DIM" "$C_RST"
-  read -r -p "${C_BCYAN}請選擇 [0-2，默認 1]: ${C_RST}" st_c
-  st_c="${st_c:-1}"
-  case "$st_c" in
-    1)
-      command -v curl >/dev/null 2>&1 || { err "未安裝 curl。"; return 1; }
-      info "測試下載速率 (50MB)..."
-      DL_BPS=$(curl -sS -o /dev/null -w '%{speed_download}' --max-time 12 \
-        "https://speed.cloudflare.com/__down?bytes=50000000" 2>/dev/null || echo "0")
-      DL_MBPS=$(echo "$DL_BPS" | awk '{printf "%.1f", ($1 * 8) / 1000000}')
-      info "測試上傳速率 (10MB)..."
-      UL_BPS=$(dd if=/dev/zero bs=1M count=10 2>/dev/null | curl -sS -o /dev/null -w '%{speed_upload}' \
-        --max-time 12 --data-binary @- "https://speed.cloudflare.com/__up" 2>/dev/null || echo "0")
-      UL_MBPS=$(echo "$UL_BPS" | awk '{printf "%.1f", ($1 * 8) / 1000000}')
-      ok "Cloudflare 實測結果: 下載 ${C_WHITE}${DL_MBPS} Mbps${C_RST} | 上傳 ${C_WHITE}${UL_MBPS} Mbps${C_RST}"
-      ;;
-    2)
-      if command -v speedtest >/dev/null 2>&1; then
-        speedtest --accept-license --accept-gdpr
-      else
-        info "未偵測到官方 speedtest，可用以下命令安裝："
-        echo "  curl -s https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.deb.sh | sudo bash && sudo apt install -y speedtest"
-      fi
-      ;;
-    *) ;;
-  esac
-}
-
-run_return_route() {
-  hdr "中國三網回程路由測試 (對應 bbr #24: backtrace)"
-  if command -v backtrace >/dev/null 2>&1; then
-    backtrace
-  else
-    read -r -p "${C_YELLOW}將下載並執行 zhanghanyun/backtrace 測試三網回程，確認？[Y/n]: ${C_RST}" bt_c
-    bt_c="${bt_c:-Y}"
-    if [ "$bt_c" = "y" ] || [ "$bt_c" = "Y" ]; then
-      curl -sSf https://raw.githubusercontent.com/zhanghanyun/backtrace/main/install.sh | sh
-    fi
-  fi
-}
-
-run_bbr_v3_installer() {
-  require_root || return 1
-  hdr "XanMod 內核 + BBR v3 安裝入口 (對應 bbr #1)"
-  warn "僅 VLESS/TCP 協議需要 XanMod + BBR v3；純 hy2 節點無需更換內核。"
-  read -r -p "${C_BCYAN}確認安裝 Eric86777/vps-tcp-tune 別名 (bbr)？[Y/n]: ${C_RST}" b_c
-  b_c="${b_c:-Y}"
-  if [ "$b_c" = "y" ] || [ "$b_c" = "Y" ]; then
-    bash <(curl -fsSL "https://raw.githubusercontent.com/Eric86777/vps-tcp-tune/main/install-alias.sh?$(date +%s)")
-    ok "已安裝 bbr 別名。執行 source ~/.bashrc 後輸入 bbr 選 1 安裝內核並重啟。"
-  fi
-}
-
-# ==========================================================
-# Module 1: Old VPS Deep Lag Diagnosis + Confirm-to-Fix
+# 1. Deep Lag Diagnosis (Live Delta + 1-Confirm Auto-Fix)
 # ==========================================================
 run_deep_diagnosis() {
-  hdr "老機子深度卡頓診斷 (只讀掃描，未改動系統)"
-  ISSUES=0; NEED_SYSCTL_FIX=0; NEED_CONFLICT_CLEAN=0; NEED_FD_FIX=0
+  hdr "節點深度卡頓診斷 (只讀採樣 3 秒...)"
+  ISSUES=0; NEED_SYSCTL=0; NEED_CLEAN=0; NEED_FD=0; NEED_HY2_IG=0
 
+  # Snapshot UDP + TCP before 3-sec sample
+  UDP_R1=$(awk '/^Udp:/{if(n++) print $6}' /proc/net/snmp 2>/dev/null || echo 0)
+  command -v nstat >/dev/null 2>&1 && nstat -z TcpRetransSegs TcpOutSegs >/dev/null 2>&1 || true
+  sleep 3
+  UDP_R2=$(awk '/^Udp:/{if(n++) print $6}' /proc/net/snmp 2>/dev/null || echo 0)
+  UDP_DELTA=$(( ${UDP_R2:-0} - ${UDP_R1:-0} ))
+
+  # 1) Sysctl conflicts & buffers
   scan_sysctl_conflicts
   CUR_RMEM=$(sysctl -n net.core.rmem_max 2>/dev/null || echo 0)
   CUR_WMEM=$(sysctl -n net.core.wmem_max 2>/dev/null || echo 0)
-  CUR_NOTSENT=$(sysctl -n net.ipv4.tcp_notsent_lowat 2>/dev/null || echo 4294967295)
-
-  printf '\n%s[1/6]%s 檢查內核緩衝區與舊腳本衝突...\n' "$C_WHITE" "$C_RST"
   if [ "$CONFLICT_CNT" -gt 0 ]; then
-    printf '  %s[警告]%s 發現 %s 個第三方 sysctl 文件可能互相覆寫:%s\n' "$C_YELLOW" "$C_RST" "$CONFLICT_CNT" "$CONFLICT_FILES"
-    ISSUES=$((ISSUES + 1)); NEED_CONFLICT_CLEAN=1; NEED_SYSCTL_FIX=1
+    warn "發現 ${CONFLICT_CNT} 個衝突 sysctl:${CONFLICT_FILES}"
+    ISSUES=$((ISSUES + 1)); NEED_CLEAN=1; NEED_SYSCTL=1
   else
-    printf '  %s[正常]%s 未發現多份互相衝突的 sysctl 規則。\n' "$C_GREEN" "$C_RST"
+    ok "無衝突 sysctl 文件"
   fi
+
   if [ "$DET_HY2" -eq 1 ] && [ "$CUR_RMEM" -lt 4194304 ]; then
-    printf '  %s[嚴重]%s hy2/UDP 運行中，但 rmem_max 僅 %s KB (< 4 MB)，易觸發 QUIC 丟包！\n' "$C_RED" "$C_RST" "$((CUR_RMEM / 1024))"
-    ISSUES=$((ISSUES + 1)); NEED_SYSCTL_FIX=1
+    bad "hy2 運行中但 rmem_max 僅 $((CUR_RMEM / 1024)) KB (< 4 MB)"
+    ISSUES=$((ISSUES + 1)); NEED_SYSCTL=1
   elif [ "$RAM_MB" -le 4800 ] && [ "$CUR_RMEM" -gt 16777216 ]; then
-    printf '  %s[警告]%s 4GB 以下機型 rmem_max=%s MB 偏大，高併發易引發 Bufferbloat 或內存壓力。\n' "$C_YELLOW" "$C_RST" "$((CUR_RMEM / 1048576))"
-    ISSUES=$((ISSUES + 1)); NEED_SYSCTL_FIX=1
+    warn "4GB 機型 rmem_max=$((CUR_RMEM / 1048576)) MB 偏大，高併發易卡頓"
+    ISSUES=$((ISSUES + 1)); NEED_SYSCTL=1
   else
-    printf '  %s[正常]%s rmem_max=%s KB / wmem_max=%s KB。\n' "$C_GREEN" "$C_RST" "$((CUR_RMEM / 1024))" "$((CUR_WMEM / 1024))"
-  fi
-  if [ "$CUR_NOTSENT" -gt 131072 ]; then
-    printf '  %s[建議]%s tcp_notsent_lowat 未收斂 (%s)，收斂至 16384 可降低排隊延遲。\n' "$C_CYAN" "$C_RST" "$CUR_NOTSENT"
-    NEED_SYSCTL_FIX=1
+    ok "緩衝區正常 (rmem=$((CUR_RMEM / 1024))K / wmem=$((CUR_WMEM / 1024))K)"
   fi
 
-  printf '\n%s[2/6]%s 檢查 UDP 內核丟包 (hy2 關鍵指標)...\n' "$C_WHITE" "$C_RST"
-  UDP_STATS=$(awk '/^Udp:/{if(n++) print $0}' /proc/net/snmp 2>/dev/null)
-  if [ -n "$UDP_STATS" ]; then
-    UDP_IN_ERR=$(echo "$UDP_STATS" | awk '{print $4}')
-    UDP_RCV_ERR=$(echo "$UDP_STATS" | awk '{print $6}')
-    UDP_SND_ERR=$(echo "$UDP_STATS" | awk '{print $7}')
-    if [ "${UDP_RCV_ERR:-0}" -gt 100 ] || [ "${UDP_IN_ERR:-0}" -gt 500 ]; then
-      printf '  %s[嚴重]%s 累計 UDP 內核錯誤: InErrors=%s, RcvbufErrors=%s, SndbufErrors=%s\n' "$C_RED" "$C_RST" "$UDP_IN_ERR" "$UDP_RCV_ERR" "$UDP_SND_ERR"
-      ISSUES=$((ISSUES + 1)); NEED_SYSCTL_FIX=1
-    else
-      printf '  %s[正常]%s UDP 內核丟包極低 (InErrors=%s, RcvbufErrors=%s)。\n' "$C_GREEN" "$C_RST" "${UDP_IN_ERR:-0}" "${UDP_RCV_ERR:-0}"
-    fi
+  # 2) Live 3-sec UDP drop delta (no false alarm from old history!)
+  if [ "$UDP_DELTA" -gt 5 ]; then
+    bad "3 秒內新增 ${UDP_DELTA} 個 UDP 接收丟包 (開機累計 ${UDP_R2}) → 緩衝不足或服務未重啟！"
+    ISSUES=$((ISSUES + 1)); NEED_SYSCTL=1
+  else
+    ok "3 秒新增 UDP 丟包: ${UDP_DELTA} 個 ${D}(開機累計 ${UDP_R2})${R}"
   fi
 
-  printf '\n%s[3/6]%s 檢查 CPU 搶佔 (Steal Time) 與 OOM 歷史...\n' "$C_WHITE" "$C_RST"
+  # 3) CPU Steal & OOM
   if command -v vmstat >/dev/null 2>&1; then
     CPU_LINE=$(vmstat 1 2 | tail -n 1)
     C_US=$(echo "$CPU_LINE" | awk '{print $13}')
@@ -320,27 +202,20 @@ run_deep_diagnosis() {
     C_ID=$(echo "$CPU_LINE" | awk '{print $15}')
     C_ST=$(echo "$CPU_LINE" | awk '{print $17}')
     if [ "${C_ST:-0}" -ge 5 ]; then
-      printf '  %s[嚴重]%s 母雞 CPU 搶佔偏高: st=%s%% (us=%s%% sy=%s%% id=%s%%) → 宿主超售。\n' "$C_RED" "$C_RST" "$C_ST" "$C_US" "$C_SY" "$C_ID"
+      bad "母雞超售搶佔 st=${C_ST}% (us=${C_US}% id=${C_ID}%)"
       ISSUES=$((ISSUES + 1))
     elif [ "${C_ID:-100}" -le 15 ]; then
-      printf '  %s[嚴重]%s CPU 幾乎打滿: us=%s%% sy=%s%% id=%s%%。\n' "$C_RED" "$C_RST" "$C_US" "$C_SY" "$C_ID"
+      bad "CPU 接近打滿 (us=${C_US}% sy=${C_SY}% id=${C_ID}%)"
       ISSUES=$((ISSUES + 1))
     else
-      printf '  %s[正常]%s CPU 寬裕 (us=%s%% sy=%s%% id=%s%% st=%s%%)。\n' "$C_GREEN" "$C_RST" "$C_US" "$C_SY" "$C_ID" "$C_ST"
+      ok "CPU 寬裕 (us=${C_US}% sy=${C_SY}% id=${C_ID}% st=${C_ST}%)"
     fi
   fi
   OOM_CNT=$(dmesg 2>/dev/null | grep -ci 'out of memory\|killed process' || true)
-  if [ "${OOM_CNT:-0}" -gt 0 ]; then
-    printf '  %s[嚴重]%s 發現 %s 次 OOM 殺進程記錄！建議縮小單連接緩衝並添加 Swap。\n' "$C_RED" "$C_RST" "$OOM_CNT"
-    ISSUES=$((ISSUES + 1)); NEED_SYSCTL_FIX=1
-  else
-    printf '  %s[正常]%s 無 OOM 殺進程記錄 (RAM=%sMB, Swap=%sMB)。\n' "$C_GREEN" "$C_RST" "$RAM_MB" "$SWAP_MB"
-  fi
+  [ "${OOM_CNT:-0}" -gt 0 ] && { bad "發現 ${OOM_CNT} 次 OOM 殺進程記錄"; ISSUES=$((ISSUES + 1)); NEED_SYSCTL=1; }
 
-  printf '\n%s[4/6]%s 檢查 5 秒實時 TCP 重傳率與 Conntrack...\n' "$C_WHITE" "$C_RST"
+  # 4) Live TCP retransmit & Conntrack
   if command -v nstat >/dev/null 2>&1; then
-    nstat -z TcpRetransSegs TcpOutSegs >/dev/null 2>&1 || true
-    sleep 5
     R_OUT=$(nstat -z TcpRetransSegs TcpOutSegs 2>/dev/null)
     R_SEG=$(echo "$R_OUT" | awk '/TcpRetransSegs/{print $2}')
     O_SEG=$(echo "$R_OUT" | awk '/TcpOutSegs/{print $2}')
@@ -348,13 +223,11 @@ run_deep_diagnosis() {
       R_PCT=$(awk -v r="${R_SEG:-0}" -v o="$O_SEG" 'BEGIN{printf "%.2f", (r*100.0)/o}')
       R_HIGH=$(awk -v r="${R_SEG:-0}" -v o="$O_SEG" 'BEGIN{print ((r*100.0)/o >= 3.0) ? 1 : 0}')
       if [ "$R_HIGH" -eq 1 ]; then
-        printf '  %s[嚴重]%s TCP 重傳率高達 %s%% (%s/%s) → 外部線路丟包或 ISP 限速！\n' "$C_RED" "$C_RST" "$R_PCT" "$R_SEG" "$O_SEG"
+        bad "TCP 重傳率 ${R_PCT}% (${R_SEG}/${O_SEG}) → 外部線路丟包"
         ISSUES=$((ISSUES + 1))
       else
-        printf '  %s[正常]%s TCP 重傳率 %s%% (%s/%s)。\n' "$C_GREEN" "$C_RST" "$R_PCT" "$R_SEG" "$O_SEG"
+        ok "TCP 重傳率 ${R_PCT}% (${R_SEG}/${O_SEG})"
       fi
-    else
-      printf '  %s[資訊]%s 5 秒內活躍 TCP 封包少 (%s)，略過重傳率判定。\n' "$C_DIM" "$C_RST" "${O_SEG:-0}"
     fi
   fi
   if [ -r /proc/sys/net/netfilter/nf_conntrack_count ] && [ -r /proc/sys/net/netfilter/nf_conntrack_max ]; then
@@ -362,138 +235,118 @@ run_deep_diagnosis() {
     CT_M=$(cat /proc/sys/net/netfilter/nf_conntrack_max)
     CT_PCT=$((CT_C * 100 / (CT_M + 1)))
     if [ "$CT_PCT" -ge 75 ]; then
-      printf '  %s[嚴重]%s Conntrack 佔用達 %s%% (%s/%s)！\n' "$C_RED" "$C_RST" "$CT_PCT" "$CT_C" "$CT_M"
-      ISSUES=$((ISSUES + 1)); NEED_SYSCTL_FIX=1
+      bad "Conntrack 佔用 ${CT_PCT}% (${CT_C}/${CT_M})"
+      ISSUES=$((ISSUES + 1)); NEED_SYSCTL=1
     else
-      printf '  %s[正常]%s Conntrack 佔用 %s%% (%s/%s)。\n' "$C_GREEN" "$C_RST" "$CT_PCT" "$CT_C" "$CT_M"
+      ok "Conntrack 佔用 ${CT_PCT}% (${CT_C}/${CT_M})"
     fi
   fi
 
-  printf '\n%s[5/6]%s 檢查 V2bX 進程、文件描述符上限與 hy2 限速衝突...\n' "$C_WHITE" "$C_RST"
+  # 5) V2bX FD & hy2 ignoreClientBandwidth
   if [ "$DET_V2BX" -eq 1 ]; then
     V2_PID=$(pgrep -x V2bX 2>/dev/null | head -n 1 || true)
     if [ -n "$V2_PID" ] && [ -r "/proc/${V2_PID}/limits" ]; then
       FD_SOFT=$(awk '/Max open files/{print $4}' "/proc/${V2_PID}/limits" 2>/dev/null || echo 0)
       if [ "${FD_SOFT:-0}" -lt 65535 ]; then
-        printf '  %s[嚴重]%s V2bX LimitNOFILE 僅 %s (< 65535)，高併發會卡頓或斷連！\n' "$C_RED" "$C_RST" "$FD_SOFT"
-        ISSUES=$((ISSUES + 1)); NEED_FD_FIX=1
+        bad "V2bX LimitNOFILE 僅 ${FD_SOFT} (< 65535)"
+        ISSUES=$((ISSUES + 1)); NEED_FD=1
       else
-        printf '  %s[正常]%s V2bX 文件描述符上限充足 (%s)。\n' "$C_GREEN" "$C_RST" "$FD_SOFT"
+        ok "V2bX 文件描述符充足 (${FD_SOFT})"
       fi
     fi
-    printf '  %s[資訊]%s V2bX Cores=%s | 監聽 UDP=%s / TCP=%s\n' "$C_CYAN" "$C_RST" "${V2BX_CORES:-unknown}" "$V2BX_UDP_CNT" "$V2BX_TCP_CNT"
-    if [ -r "$V2BX_HY2_CONF" ]; then
-      printf '  %s[資訊]%s %s 帶寬設定：\n' "$C_CYAN" "$C_RST" "$V2BX_HY2_CONF"
-      grep -Ei 'ignoreClientBandwidth|up:|down:|bandwidth' "$V2BX_HY2_CONF" 2>/dev/null | sed 's/^/         /' | head -n 6 || true
+    if [ -r "$V2BX_HY2_CONF" ] && grep -Eqi 'ignoreClientBandwidth:[[:space:]]*false' "$V2BX_HY2_CONF" 2>/dev/null; then
+      warn "hy2config.yaml 為 ignoreClientBandwidth: false (易與面板限速對撞)"
+      ISSUES=$((ISSUES + 1)); NEED_HY2_IG=1
     fi
-  else
-    printf '  %s[資訊]%s 未偵測到運行中的 V2bX 進程。\n' "$C_DIM" "$C_RST"
   fi
 
-  printf '\n%s[6/6]%s 檢查網卡 MTU 與住宅寬頻適配...\n' "$C_WHITE" "$C_RST"
-  MTU_PROBE=$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || echo 0)
-  if [ "$IFACE_MTU" -lt 1500 ] && [ "$MTU_PROBE" -eq 0 ]; then
-    printf '  %s[警告]%s 網卡 MTU=%s (住宅 PPPoE 常見) 但未開 tcp_mtu_probing！\n' "$C_YELLOW" "$C_RST" "$IFACE_MTU"
-    ISSUES=$((ISSUES + 1)); NEED_SYSCTL_FIX=1
+  # 6) MTU
+  MTU_P=$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || echo 0)
+  if [ "$IFACE_MTU" -lt 1500 ] && [ "$MTU_P" -eq 0 ]; then
+    warn "MTU=${IFACE_MTU} 且未開 tcp_mtu_probing"
+    ISSUES=$((ISSUES + 1)); NEED_SYSCTL=1
   else
-    printf '  %s[正常]%s 網卡 MTU=%s, tcp_mtu_probing=%s。\n' "$C_GREEN" "$C_RST" "$IFACE_MTU" "$MTU_PROBE"
+    ok "網卡 MTU=${IFACE_MTU}, tcp_mtu_probing=${MTU_P}"
   fi
 
-  hdr "診斷結論"
+  echo ""
   if [ "$ISSUES" -eq 0 ]; then
-    ok "本機硬體、緩衝區、UDP 丟包與 V2bX 均無異常。"
-    echo "  若大陸 hy2 仍卡，請用主選單 7 測三網回程，並排查大陸 UDP QoS 與面板限速對撞。"
-  else
-    warn "共發現 ${ISSUES} 項可優化或需關注的問題。"
+    done_ "本機所有項目皆正常！若仍卡頓，請選 7 測三網回程或排查大陸 UDP QoS。"
+    return 0
   fi
 
-  if [ "$NEED_SYSCTL_FIX" -eq 1 ] || [ "$NEED_FD_FIX" -eq 1 ] || [ "$NEED_CONFLICT_CLEAN" -eq 1 ]; then
-    echo ""
-    printf '%s建議修復項目：%s\n' "$C_WHITE" "$C_RST"
-    [ "$NEED_CONFLICT_CLEAN" -eq 1 ] && echo "  - 歸檔清理衝突的第三方 sysctl 文件"
-    [ "$NEED_FD_FIX" -eq 1 ] && echo "  - 提高 V2bX systemd LimitNOFILE 至 1048576"
-    [ "$NEED_SYSCTL_FIX" -eq 1 ] && echo "  - 套用自適應單一乾淨 sysctl 配置"
-    echo ""
-    read -r -p "${C_BCYAN}是否確認執行上述修復？[Y/n]: ${C_RST}" DO_FIX
-    DO_FIX="${DO_FIX:-Y}"
-    case "$DO_FIX" in
-      y|Y)
-        require_root || return 1
-        [ "$NEED_CONFLICT_CLEAN" -eq 1 ] && archive_conflicting_sysctls
-        if [ "$NEED_FD_FIX" -eq 1 ] && [ -d /etc/systemd/system ]; then
-          mkdir -p /etc/systemd/system/V2bX.service.d
-          printf '[Service]\nLimitNOFILE=1048576\n' > /etc/systemd/system/V2bX.service.d/limits.conf
-          systemctl daemon-reload 2>/dev/null || true
-          ok "已更新 V2bX LimitNOFILE=1048576 (重啟生效: systemctl restart V2bX)。"
-        fi
-        [ "$NEED_SYSCTL_FIX" -eq 1 ] && run_tuning
-        ;;
-      *) info "已略過修復。" ;;
-    esac
-  fi
+  printf '%s共發現 %s 項可優化問題：%s\n' "$Y" "$ISSUES" "$R"
+  [ "$NEED_CLEAN" -eq 1 ]  && echo "  • 自動歸檔衝突 sysctl 文件"
+  [ "$NEED_FD" -eq 1 ]     && echo "  • 提高 V2bX LimitNOFILE 至 1048576"
+  [ "$NEED_HY2_IG" -eq 1 ] && echo "  • 將 hy2config.yaml 改為 ignoreClientBandwidth: true"
+  [ "$NEED_SYSCTL" -eq 1 ] && echo "  • 套用自適應單一乾淨 sysctl 並自動重啟服務"
+  echo ""
+  read -r -p "${C}按 Y 一鍵自動修復 (Enter 默認修復 / n 略過): ${R}" DO_FIX
+  DO_FIX="${DO_FIX:-Y}"
+  case "$DO_FIX" in
+    y|Y)
+      require_root || return 1
+      [ "$NEED_CLEAN" -eq 1 ] && archive_conflicting_sysctls
+      if [ "$NEED_FD" -eq 1 ] && [ -d /etc/systemd/system ]; then
+        mkdir -p /etc/systemd/system/V2bX.service.d
+        printf '[Service]\nLimitNOFILE=1048576\n' > /etc/systemd/system/V2bX.service.d/limits.conf
+        systemctl daemon-reload 2>/dev/null || true
+        done_ "已提高 V2bX LimitNOFILE 至 1048576"
+      fi
+      if [ "$NEED_HY2_IG" -eq 1 ] && [ -w "$V2BX_HY2_CONF" ]; then
+        cp -f "$V2BX_HY2_CONF" "${V2BX_HY2_CONF}.bak"
+        sed -i 's/ignoreClientBandwidth:[[:space:]]*false/ignoreClientBandwidth: true/g' "$V2BX_HY2_CONF"
+        done_ "已修改 hy2config.yaml 為 ignoreClientBandwidth: true"
+      fi
+      if [ "$NEED_SYSCTL" -eq 1 ]; then
+        run_tuning
+      else
+        auto_restart_services
+      fi
+      ;;
+    *) info "已略過修復。" ;;
+  esac
 }
 
 # ==========================================================
-# Module 2: Adaptive Network Tuning (Auto by RAM + Role + Proto + Region)
+# 2. Streamlined 3-Click Adaptive Tuner + Auto-Restart
 # ==========================================================
 run_tuning() {
   require_root || return 1
-  hdr "步驟 1/3: 選擇節點角色"
-  printf '  %s1)%s 數據中心直連 / 落地機 (如 ISIF / 一般 VPS)\n' "$C_WHITE" "$C_RST"
-  printf '  %s2)%s 中轉機 / 入口機 (Realm/GOST/轉發：開 ip_forward + 擴容 conntrack)\n' "$C_WHITE" "$C_RST"
-  printf '  %s3)%s ISP 家庭/住宅寬頻節點 (防突發保守緩衝 + MTU 探測)\n' "$C_WHITE" "$C_RST"
+  hdr "網絡調優 (3 步完成，一路按 Enter 即用推薦值)"
+
   DEF_ROLE=1; [ "$DET_RELAY" -eq 1 ] && DEF_ROLE=2
-  read -r -p "${C_BCYAN}請選擇 [1-3，默認 ${DEF_ROLE}]: ${C_RST}" ROLE_CHOICE
+  printf '  %s角色%s: %s1)%s落地機  %s2)%s中轉機  %s3)%s住宅ISP\n' "$D" "$R" "$W" "$R" "$W" "$R" "$W" "$R"
+  read -r -p "${C}  選擇角色 [默認 ${DEF_ROLE}]: ${R}" ROLE_CHOICE
   ROLE_CHOICE="${ROLE_CHOICE:-$DEF_ROLE}"
   case "$ROLE_CHOICE" in 1|2|3) ;; *) ROLE_CHOICE=1 ;; esac
 
-  hdr "步驟 2/3: 選擇協議模式 (隨時可重跑切換)"
-  printf '  %s1)%s 純 Hysteria2 / TUIC (UDP/QUIC)\n' "$C_WHITE" "$C_RST"
-  printf '  %s2)%s 純 VLESS / Trojan / SS / Snell (TCP)\n' "$C_WHITE" "$C_RST"
-  printf '  %s3)%s 雙協議兼容模式 (hy2 + VLESS 混跑或隨時切換，推薦)\n' "$C_WHITE" "$C_RST"
   DEF_PROTO=3
   [ "$DET_HY2" -eq 1 ] && [ "$DET_TCP" -eq 0 ] && DEF_PROTO=1
   [ "$DET_HY2" -eq 0 ] && [ "$DET_TCP" -eq 1 ] && DEF_PROTO=2
-  read -r -p "${C_BCYAN}請選擇 [1-3，默認 ${DEF_PROTO}]: ${C_RST}" PROTO_CHOICE
+  printf '  %s協議%s: %s1)%s純hy2  %s2)%s純VLESS/TCP  %s3)%s雙協議兼容\n' "$D" "$R" "$W" "$R" "$W" "$R" "$W" "$R"
+  read -r -p "${C}  選擇協議 [默認 ${DEF_PROTO}]: ${R}" PROTO_CHOICE
   PROTO_CHOICE="${PROTO_CHOICE:-$DEF_PROTO}"
   case "$PROTO_CHOICE" in 1|2|3) ;; *) PROTO_CHOICE=3 ;; esac
 
-  hdr "步驟 3/3: 目標線路地區"
-  printf '  %s1)%s 亞太線路 (台/港/日/新/韓，低延遲)\n' "$C_WHITE" "$C_RST"
-  printf '  %s2)%s 歐美跨洋 (美西/美東/歐洲，高延遲)\n' "$C_WHITE" "$C_RST"
-  read -r -p "${C_BCYAN}請選擇 [1-2，默認 1]: ${C_RST}" REGION_CHOICE
+  printf '  %s地區%s: %s1)%s亞太(台/港/日/新)  %s2)%s歐美跨洋(含日拉美)\n' "$D" "$R" "$W" "$R" "$W" "$R"
+  read -r -p "${C}  選擇地區 [默認 1]: ${R}" REGION_CHOICE
   REGION_CHOICE="${REGION_CHOICE:-1}"
   [ "$REGION_CHOICE" != "2" ] && REGION_CHOICE=1
 
-  # Auto-compute safe buffer caps purely from RAM + Role + Protocol + Region
-  if [ "$RAM_MB" -le 1200 ]; then
-    BASE_MAX=4194304      # 4 MB
-  elif [ "$RAM_MB" -le 2400 ]; then
-    BASE_MAX=6291456      # 6 MB
-  elif [ "$RAM_MB" -le 4800 ]; then
-    BASE_MAX=8388608      # 8 MB
-  elif [ "$RAM_MB" -le 9600 ]; then
-    BASE_MAX=16777216     # 16 MB
-  else
-    BASE_MAX=33554432     # 32 MB
+  # Auto-compute safe caps from RAM + Role + Proto + Region
+  if [ "$RAM_MB" -le 1200 ]; then BASE_MAX=4194304
+  elif [ "$RAM_MB" -le 2400 ]; then BASE_MAX=6291456
+  elif [ "$RAM_MB" -le 4800 ]; then BASE_MAX=8388608
+  elif [ "$RAM_MB" -le 9600 ]; then BASE_MAX=16777216
+  else BASE_MAX=33554432
   fi
-
-  # Cross-ocean gets slightly larger cap if RAM >= 4 GB
-  if [ "$REGION_CHOICE" -eq 2 ] && [ "$RAM_MB" -ge 3500 ] && [ "$BASE_MAX" -lt 16777216 ]; then
-    BASE_MAX=16777216
-  fi
-
-  # Residential ISP nodes stay capped at 8 MB to avoid router/upstream UDP burst QoS
-  if [ "$ROLE_CHOICE" -eq 3 ] && [ "$BASE_MAX" -gt 8388608 ]; then
-    BASE_MAX=8388608
-  fi
+  [ "$REGION_CHOICE" -eq 2 ] && [ "$RAM_MB" -ge 3500 ] && [ "$BASE_MAX" -lt 16777216 ] && BASE_MAX=16777216
+  [ "$ROLE_CHOICE" -eq 3 ] && [ "$BASE_MAX" -gt 8388608 ] && BASE_MAX=8388608
 
   CORE_MAX="$BASE_MAX"
   TCP_MAX="$BASE_MAX"
-  # Pure hy2 mode: keep TCP conservative (4 MB) to reserve RAM for UDP
-  if [ "$PROTO_CHOICE" -eq 1 ] && [ "$TCP_MAX" -gt 4194304 ]; then
-    TCP_MAX=4194304
-  fi
+  [ "$PROTO_CHOICE" -eq 1 ] && [ "$TCP_MAX" -gt 4194304 ] && TCP_MAX=4194304
 
   TOTAL_PAGES=$((RAM_KB / 4))
   TCP_MEM_MIN=$((TOTAL_PAGES / 8))
@@ -506,18 +359,12 @@ run_tuning() {
   fi
   if [ "$ROLE_CHOICE" -eq 2 ]; then BACKLOG=$((BACKLOG * 2)); SOMAXCONN=$((SOMAXCONN * 2)); fi
 
-  ROLE_LABEL="Landing/DC"
-  [ "$ROLE_CHOICE" -eq 2 ] && ROLE_LABEL="Relay/Transit"
-  [ "$ROLE_CHOICE" -eq 3 ] && ROLE_LABEL="Residential-ISP"
-  PROTO_LABEL="Dual (hy2 + VLESS/TCP)"
-  [ "$PROTO_CHOICE" -eq 1 ] && PROTO_LABEL="Pure hy2/UDP"
-  [ "$PROTO_CHOICE" -eq 2 ] && PROTO_LABEL="Pure VLESS/TCP"
-  REG_LABEL="Asia-Pacific"
-  [ "$REGION_CHOICE" -eq 2 ] && REG_LABEL="US/EU"
+  ROLE_LABEL="Landing"; [ "$ROLE_CHOICE" -eq 2 ] && ROLE_LABEL="Relay"; [ "$ROLE_CHOICE" -eq 3 ] && ROLE_LABEL="ISP-Home"
+  PROTO_LABEL="Dual"; [ "$PROTO_CHOICE" -eq 1 ] && PROTO_LABEL="hy2"; [ "$PROTO_CHOICE" -eq 2 ] && PROTO_LABEL="VLESS/TCP"
+  REG_LABEL="APAC"; [ "$REGION_CHOICE" -eq 2 ] && REG_LABEL="US/EU"
 
-  SYSCTL_CONTENT="# Generated by vps-node-ops.sh (v3.3)
-# Role: ${ROLE_LABEL} | Proto: ${PROTO_LABEL} | Region: ${REG_LABEL} | HW: ${CPU_CORES}C/${RAM_MB}MB"
-
+  SYSCTL_CONTENT="# Generated by vps-node-ops.sh (v4.0)
+# ${ROLE_LABEL} | ${PROTO_LABEL} | ${REG_LABEL} | ${CPU_CORES}C/${RAM_MB}MB"
   append_sysctl "net.core.rmem_max" "$CORE_MAX"
   append_sysctl "net.core.wmem_max" "$CORE_MAX"
   append_sysctl "net.core.rmem_default" "262144"
@@ -538,7 +385,6 @@ run_tuning() {
   append_sysctl "net.ipv4.tcp_keepalive_time" "600"
   append_sysctl "net.ipv4.tcp_keepalive_intvl" "30"
   append_sysctl "net.ipv4.tcp_keepalive_probes" "5"
-
   if [ "$HAS_BBR" -eq 1 ]; then
     append_sysctl "net.core.default_qdisc" "fq"
     append_sysctl "net.ipv4.tcp_congestion_control" "bbr"
@@ -555,158 +401,185 @@ run_tuning() {
     append_sysctl "net.netfilter.nf_conntrack_udp_timeout_stream" "120"
   fi
 
-  hdr "即將套用的方案摘要"
-  printf '  角色 / 協議  : %s%s | %s | %s%s\n' "$C_WHITE" "$ROLE_LABEL" "$PROTO_LABEL" "$REG_LABEL" "$C_RST"
-  printf '  UDP/Core上限 : %s%s MB%s | TCP單線上限: %s%s MB%s\n' "$C_GREEN" "$((CORE_MAX / 1048576))" "$C_RST" "$C_GREEN" "$((TCP_MAX / 1048576))" "$C_RST"
-  printf '  隊列深度     : backlog=%s, somaxconn=%s\n' "$BACKLOG" "$SOMAXCONN"
-  echo ""
-  read -r -p "${C_BCYAN}確認寫入並套用至 ${CONF_FILE}？[Y/n]: ${C_RST}" CONFIRM
-  CONFIRM="${CONFIRM:-Y}"
-  case "$CONFIRM" in y|Y) ;; *) info "已取消。"; return 0 ;; esac
-
-  scan_sysctl_conflicts
-  if [ "$CONFLICT_CNT" -gt 0 ]; then
-    warn "發現其他 sysctl 文件可能覆寫緩衝區:${CONFLICT_FILES}"
-    read -r -p "${C_YELLOW}是否備份移走衝突文件？[Y/n]: ${C_RST}" CLEAN_C
-    CLEAN_C="${CLEAN_C:-Y}"
-    case "$CLEAN_C" in y|Y) archive_conflicting_sysctls ;; esac
-  fi
-
+  archive_conflicting_sysctls
   mkdir -p /etc/sysctl.d "$BAK_DIR"
-  TMP_FILE=$(mktemp)
-  printf '%s\n' "$SYSCTL_CONTENT" > "$TMP_FILE"
-  if [ -f "$CONF_FILE" ] && cmp -s "$TMP_FILE" "$CONF_FILE"; then
-    ok "${CONF_FILE} 已是最新。"
-    rm -f "$TMP_FILE"
-  else
-    [ -f "$CONF_FILE" ] && cp -f "$CONF_FILE" "${BAK_DIR}/99-vps-node-ops.conf.$(date +%Y%m%d%H%M%S)"
-    mv -f "$TMP_FILE" "$CONF_FILE"
-    chmod 644 "$CONF_FILE"
-    ok "已寫入 ${CONF_FILE}"
-  fi
+  [ -f "$CONF_FILE" ] && cp -f "$CONF_FILE" "${BAK_DIR}/99-vps-node-ops.conf.$(date +%Y%m%d%H%M%S)"
+  printf '%s\n' "$SYSCTL_CONTENT" > "$CONF_FILE"
+  chmod 644 "$CONF_FILE"
   sysctl -p "$CONF_FILE" >/dev/null 2>&1 || sysctl --system >/dev/null 2>&1 || true
-  ok "sysctl 已即時生效。"
+
+  echo ""
+  done_ "已套用 [${ROLE_LABEL} | ${PROTO_LABEL} | ${REG_LABEL}]：UDP/Core=$((CORE_MAX / 1048576))MB, TCP=$((TCP_MAX / 1048576))MB, 隊列=${BACKLOG}"
+  auto_restart_services
 }
 
 # ==========================================================
-# Module 3: New Monthly VPS One-Stop SOP
+# 3-9. Built-in Utilities (SOP, DNS, IPv4, Speedtest, Route, BBR, Alias)
 # ==========================================================
+run_dns_purify() {
+  require_root || return 1
+  hdr "DNS 淨化 (bbr #5)"
+  printf '  %s1)%s 國外純淨 (1.1.1.1 + 8.8.8.8)   %s2)%s 國內 (223.5.5.5 + 119.29.29.29)   %s3)%s 解鎖還原\n' "$W" "$R" "$W" "$R" "$W" "$R"
+  read -r -p "${C}請選擇 [1-3，0返回]: ${R}" dc
+  case "$dc" in
+    1|2)
+      chattr -i /etc/resolv.conf 2>/dev/null || true
+      [ -f /etc/resolv.conf ] && [ ! -f /etc/resolv.conf.vpsops.bak ] && cp -f /etc/resolv.conf /etc/resolv.conf.vpsops.bak
+      rm -f /etc/resolv.conf
+      if [ "$dc" = "1" ]; then
+        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:2 attempts:2 rotate\n' > /etc/resolv.conf
+      else
+        printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\noptions timeout:2 attempts:2 rotate\n' > /etc/resolv.conf
+      fi
+      chattr +i /etc/resolv.conf 2>/dev/null || true
+      done_ "已鎖定 /etc/resolv.conf"
+      ;;
+    3)
+      chattr -i /etc/resolv.conf 2>/dev/null || true
+      [ -f /etc/resolv.conf.vpsops.bak ] && mv -f /etc/resolv.conf.vpsops.bak /etc/resolv.conf
+      done_ "已解鎖並還原 /etc/resolv.conf"
+      ;;
+  esac
+}
+
+run_ipv4_priority() {
+  require_root || return 1
+  hdr "IPv4 / IPv6 優先級 (bbr #7)"
+  printf '  %s1)%s IPv4 優先 (推薦)   %s2)%s 恢復默認 (IPv6 優先)\n' "$W" "$R" "$W" "$R"
+  read -r -p "${C}請選擇 [默認 1]: ${R}" ic
+  ic="${ic:-1}"
+  if [ "$ic" = "1" ]; then
+    touch /etc/gai.conf
+    sed -i '/precedence ::ffff:0:0\/96/d' /etc/gai.conf
+    echo 'precedence ::ffff:0:0/96  100' >> /etc/gai.conf
+    done_ "已設定 IPv4 優先"
+  elif [ "$ic" = "2" ]; then
+    [ -f /etc/gai.conf ] && sed -i '/precedence ::ffff:0:0\/96/d' /etc/gai.conf
+    done_ "已恢復默認優先級"
+  fi
+}
+
+run_speedtest() {
+  hdr "雙向帶寬測速 (bbr #20)"
+  command -v curl >/dev/null 2>&1 || { printf '%s[錯誤]%s 缺少 curl\n' "$E" "$R"; return 1; }
+  info "正在測試下載 (50MB) + 上傳 (10MB)..."
+  DL=$(curl -sS -o /dev/null -w '%{speed_download}' --max-time 12 "https://speed.cloudflare.com/__down?bytes=50000000" 2>/dev/null | awk '{printf "%.1f", ($1*8)/1000000}')
+  UL=$(dd if=/dev/zero bs=1M count=10 2>/dev/null | curl -sS -o /dev/null -w '%{speed_upload}' --max-time 12 --data-binary @- "https://speed.cloudflare.com/__up" 2>/dev/null | awk '{printf "%.1f", ($1*8)/1000000}')
+  done_ "下載 ${W}${DL} Mbps${R}  |  上傳 ${W}${UL} Mbps${R}"
+}
+
+run_return_route() {
+  hdr "中國三網回程路由 (bbr #24: backtrace)"
+  if command -v backtrace >/dev/null 2>&1; then
+    backtrace
+  else
+    curl -sSf https://raw.githubusercontent.com/zhanghanyun/backtrace/main/install.sh | sh
+  fi
+}
+
+run_bbr_v3() {
+  require_root || return 1
+  hdr "安裝 XanMod + BBR v3 別名 (bbr #1)"
+  bash <(curl -fsSL "https://raw.githubusercontent.com/Eric86777/vps-tcp-tune/main/install-alias.sh?$(date +%s)")
+  done_ "已安裝 bbr 別名（執行 source ~/.bashrc 後輸入 bbr 選 1 安裝內核並重啟）"
+}
+
+install_ops_alias() {
+  ALIAS_LINE="alias ops='bash <(curl -fsSL \"${SCRIPT_URL}?\$(date +%s)\")'"
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    [ -f "$rc" ] || continue
+    sed -i '/^alias ops=/d' "$rc" 2>/dev/null || true
+    echo "$ALIAS_LINE" >> "$rc"
+  done
+  done_ "已寫入快捷指令 ${W}ops${R}！重連 SSH 或執行 source ~/.bashrc 後直接輸入 ${W}ops${R} 即可啟動。"
+}
+
+show_ops_urls() {
+  PUB_IP=$(curl -sS --max-time 4 https://api.ipify.org 2>/dev/null || echo "<伺服器IP>")
+  hdr "上線網址與收尾清單"
+  printf '  本機 IP     : %s%s%s\n' "$W" "$PUB_IP" "$R"
+  printf '  Itdog 延遲  : %shttps://www.itdog.cn/ping/%s%s\n' "$C" "$PUB_IP" "$R"
+  printf '  Cloudflare  : %shttps://dash.cloudflare.com/%s\n' "$C" "$R"
+}
+
 run_new_vps_sop() {
   require_root || return 1
-  hdr "新機開局一鍵整合 SOP (取代多腳本疊加)"
-
-  read -r -p "${C_BCYAN}1) 安裝基礎依賴 (sudo curl wget ca-certificates iproute2 procps)? [Y/n]: ${C_RST}" S1
-  S1="${S1:-Y}"
-  if [ "$S1" = "y" ] || [ "$S1" = "Y" ]; then
-    if command -v apt-get >/dev/null 2>&1; then
-      apt-get update -y && apt-get install -y sudo curl wget ca-certificates iproute2 procps
-    elif command -v dnf >/dev/null 2>&1; then
-      dnf install -y sudo curl wget ca-certificates iproute procps-ng
-    fi
+  hdr "新機開局一鍵 SOP"
+  read -r -p "${C}1) 安裝基礎依賴 (sudo curl wget iproute2 procps)? [Y/n]: ${R}" s1
+  if [ "${s1:-Y}" = "y" ] || [ "${s1:-Y}" = "Y" ]; then
+    command -v apt-get >/dev/null 2>&1 && apt-get update -y && apt-get install -y sudo curl wget ca-certificates iproute2 procps
   fi
-
-  read -r -p "${C_BCYAN}2) 設置 IPv4 優先 (/etc/gai.conf)? [Y/n]: ${C_RST}" S_IP
-  S_IP="${S_IP:-Y}"
-  [ "$S_IP" = "y" ] || [ "$S_IP" = "Y" ] && run_ipv4_priority
-
-  read -r -p "${C_BCYAN}3) 執行 DNS 淨化 (鎖定 1.1.1.1 + 8.8.8.8)? [Y/n]: ${C_RST}" S_DNS
-  S_DNS="${S_DNS:-Y}"
-  [ "$S_DNS" = "y" ] || [ "$S_DNS" = "Y" ] && run_dns_purify
-
-  read -r -p "${C_BCYAN}4) 安裝 XanMod + BBR v3 別名 (VLESS 用，純 hy2 可選 N)? [y/N]: ${C_RST}" S2
-  S2="${S2:-N}"
-  [ "$S2" = "y" ] || [ "$S2" = "Y" ] && run_bbr_v3_installer
-
-  read -r -p "${C_BCYAN}5) 立即安裝 V2bX 節點端? [Y/n]: ${C_RST}" S3
-  S3="${S3:-Y}"
-  if [ "$S3" = "y" ] || [ "$S3" = "Y" ]; then
+  read -r -p "${C}2) 設定 IPv4 優先 + 鎖定純淨 DNS (1.1.1.1/8.8.8.8)? [Y/n]: ${R}" s2
+  if [ "${s2:-Y}" = "y" ] || [ "${s2:-Y}" = "Y" ]; then
+    touch /etc/gai.conf; sed -i '/precedence ::ffff:0:0\/96/d' /etc/gai.conf
+    echo 'precedence ::ffff:0:0/96  100' >> /etc/gai.conf
+    chattr -i /etc/resolv.conf 2>/dev/null || true
+    [ -f /etc/resolv.conf ] && [ ! -f /etc/resolv.conf.vpsops.bak ] && cp -f /etc/resolv.conf /etc/resolv.conf.vpsops.bak
+    rm -f /etc/resolv.conf
+    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:2 attempts:2 rotate\n' > /etc/resolv.conf
+    chattr +i /etc/resolv.conf 2>/dev/null || true
+    done_ "已設定 IPv4 優先並鎖定 DNS"
+  fi
+  read -r -p "${C}3) 安裝 XanMod BBR v3 別名 (VLESS 用，純 hy2 選 n)? [y/N]: ${R}" s3
+  [ "${s3:-N}" = "y" ] || [ "${s3:-N}" = "Y" ] && run_bbr_v3
+  read -r -p "${C}4) 立即安裝 V2bX? [Y/n]: ${R}" s4
+  if [ "${s4:-Y}" = "y" ] || [ "${s4:-Y}" = "Y" ]; then
     wget -N "https://raw.githubusercontent.com/Sakawat-hossain/V2bX/main/V2bX-script-master/install.sh" && bash install.sh
   fi
-
-  read -r -p "${C_BCYAN}6) 立即執行自適應網絡調優 (推薦雙協議模式)? [Y/n]: ${C_RST}" S4
-  S4="${S4:-Y}"
-  if [ "$S4" = "y" ] || [ "$S4" = "Y" ]; then
-    detect_env
-    run_tuning
-  fi
-
-  read -r -p "${C_BCYAN}7) 立即跑一次三網回程路由測試 (backtrace)? [y/N]: ${C_RST}" S5
-  S5="${S5:-N}"
-  [ "$S5" = "y" ] || [ "$S5" = "Y" ] && run_return_route
-
+  detect_env
+  run_tuning
+  install_ops_alias
   show_ops_urls
 }
 
-rollback_tune() {
-  require_root || return 1
-  if [ -f "$CONF_FILE" ]; then
-    rm -f "$CONF_FILE"
-    ok "已移除 ${CONF_FILE}"
-  else
-    info "未發現 ${CONF_FILE}。"
-  fi
-  sysctl --system >/dev/null 2>&1 || true
-  ok "已重新載入系統 sysctl。"
-}
-
 # ==========================================================
-# Main Menu (Clean Grouped Layout)
+# Main Menu Loop (Clean, Fast, Never Exits Unexpectedly)
 # ==========================================================
-detect_env
-echo ""
-printf '%s╔══════════════════════════════════════════════════╗%s\n' "$C_BCYAN" "$C_RST"
-printf '%s║%s  %sVPS 節點運維與卡頓診斷工具%s  %sv3.3%s                %s║%s\n' \
-  "$C_BCYAN" "$C_RST" "$C_WHITE" "$C_RST" "$C_MAG" "$C_RST" "$C_BCYAN" "$C_RST"
-printf '%s╚══════════════════════════════════════════════════╝%s\n' "$C_BCYAN" "$C_RST"
+while true; do
+  detect_env
+  [ -t 1 ] && clear
+  printf '%s╭──────────────────────────────────────────────────╮%s\n' "$C" "$R"
+  printf '%s│%s  %sVPS 節點運維工具%s  %sv4.0%s  %s(輸入 ops 隨時啟動)%s       %s│%s\n' "$C" "$R" "$W" "$R" "$M" "$R" "$D" "$R" "$C" "$R"
+  printf '%s╰──────────────────────────────────────────────────╯%s\n' "$C" "$R"
 
-CC_CLR="$C_YELLOW"; [ "$CUR_CC" = "bbr" ] && CC_CLR="$C_GREEN"
-V2_STR="${C_DIM}未偵測${C_RST}"
-[ "$DET_V2BX" -eq 1 ] && V2_STR="${C_GREEN}運行中${C_RST} (${V2BX_CORES:-unknown})"
-HY_STR="${C_DIM}否${C_RST}"; [ "$DET_HY2" -eq 1 ] && HY_STR="${C_GREEN}是${C_RST}"
-TCP_STR="${C_DIM}否${C_RST}"; [ "$DET_TCP" -eq 1 ] && TCP_STR="${C_GREEN}是${C_RST}"
-RLY_STR="${C_DIM}否${C_RST}"; [ "$DET_RELAY" -eq 1 ] && RLY_STR="${C_YELLOW}是${C_RST}"
+  CC_CLR="$Y"; [ "$CUR_CC" = "bbr" ] && CC_CLR="$G"
+  SVC_STR="${D}無${R}"; [ -n "$ACTIVE_SVCS" ] && SVC_STR="${G}${ACTIVE_SVCS}${R}"
+  printf '  %s系統%s: %sC/%sMB | %s | %s%s+%s%s | MTU %s\n' "$D" "$R" "$CPU_CORES" "$RAM_MB" "$KERNEL_VER" "$CC_CLR" "$CUR_CC" "$CUR_QDISC" "$R" "$IFACE_MTU"
+  printf '  %s服務%s: %s  %s(hy2=%s, TCP=%s, 中轉=%s)%s\n' "$D" "$R" "$SVC_STR" "$D" "$DET_HY2" "$DET_TCP" "$DET_RELAY" "$R"
 
-printf '  %s硬體%s : %s vCPU  |  %s MB RAM  |  Swap %s MB  |  MTU %s\n' \
-  "$C_DIM" "$C_RST" "$CPU_CORES" "$RAM_MB" "$SWAP_MB" "$IFACE_MTU"
-printf '  %s內核%s : %s  (%sCC=%s%s, Qdisc=%s)\n' \
-  "$C_DIM" "$C_RST" "$KERNEL_VER" "$CC_CLR" "$CUR_CC" "$C_RST" "$CUR_QDISC"
-printf '  %s偵測%s : V2bX %s  |  hy2 %s  |  TCP %s  |  中轉 %s\n' \
-  "$C_DIM" "$C_RST" "$V2_STR" "$HY_STR" "$TCP_STR" "$RLY_STR"
+  printf '\n%s[核心操作]%s\n' "$C" "$R"
+  printf '  %s1)%s 卡頓深度診斷 + 一鍵修復      %s★ 老機首選%s\n' "$W" "$R" "$Y" "$R"
+  printf '  %s2)%s 3 步極速調優 / 切換模式      %s(落地/中轉/住宅ISP + 自動重啟)%s\n' "$W" "$R" "$D" "$R"
+  printf '  %s3)%s 新機開局一鍵 SOP             %s(依賴→IPv4/DNS→V2bX→調優→網址)%s\n' "$W" "$R" "$D" "$R"
 
-printf '\n%s[核心診斷與開局]%s\n' "$C_BCYAN" "$C_RST"
-printf '  %s1)%s 老機子深度卡頓診斷 + 確認後修復  %s★ 推薦%s\n' "$C_WHITE" "$C_RST" "$C_YELLOW" "$C_RST"
-printf '  %s2)%s 自適應網絡調優 / 切換  %s(落地/中轉/住宅ISP × hy2/VLESS/雙協議)%s\n' "$C_WHITE" "$C_RST" "$C_DIM" "$C_RST"
-printf '  %s3)%s 新機開局一鍵 SOP       %s(依賴→IPv4→DNS→BBRv3→V2bX→調優→網址)%s\n' "$C_WHITE" "$C_RST" "$C_DIM" "$C_RST"
+  printf '\n%s[常用工具]%s\n' "$C" "$R"
+  printf '  %s4)%s DNS 淨化  %s(bbr#5)%s      %s5)%s IPv4 優先  %s(bbr#7)%s\n' "$W" "$R" "$D" "$R" "$W" "$R" "$D" "$R"
+  printf '  %s6)%s 雙向測速  %s(bbr#20)%s     %s7)%s 三網回程   %s(bbr#24)%s\n' "$W" "$R" "$D" "$R" "$W" "$R" "$D" "$R"
+  printf '  %s8)%s 裝 BBR v3 %s(bbr#1)%s      %s9)%s 裝快捷命令 %sops%s / 上線網址\n' "$W" "$R" "$D" "$R" "$W" "$R" "$G" "$R"
+  printf '  %s0)%s 退出\n\n' "$D" "$R"
 
-printf '\n%s[原 bbr 常用項]%s\n' "$C_BCYAN" "$C_RST"
-printf '  %s4)%s DNS 淨化 / 抗污染            %s(bbr #5)%s\n' "$C_WHITE" "$C_RST" "$C_DIM" "$C_RST"
-printf '  %s5)%s IPv4 / IPv6 優先級設置       %s(bbr #7)%s\n' "$C_WHITE" "$C_RST" "$C_DIM" "$C_RST"
-printf '  %s6)%s 伺服器帶寬測速               %s(bbr #20)%s\n' "$C_WHITE" "$C_RST" "$C_DIM" "$C_RST"
-printf '  %s7)%s 中國三網回程路由測試         %s(bbr #24: backtrace)%s\n' "$C_WHITE" "$C_RST" "$C_DIM" "$C_RST"
-printf '  %s8)%s 安裝 XanMod + BBR v3 別名    %s(bbr #1)%s\n' "$C_WHITE" "$C_RST" "$C_DIM" "$C_RST"
-
-printf '\n%s[工具與還原]%s\n' "$C_BCYAN" "$C_RST"
-printf '  %s9)%s 顯示上線常用網址 (Itdog / Cloudflare) 與還原選項\n' "$C_WHITE" "$C_RST"
-printf '  %s0)%s 退出\n' "$C_DIM" "$C_RST"
-echo ""
-
-read -r -p "${C_BCYAN}請選擇 [0-9]: ${C_RST}" MAIN_CHOICE
-
-case "$MAIN_CHOICE" in
-  1) run_deep_diagnosis ;;
-  2) run_tuning ;;
-  3) run_new_vps_sop ;;
-  4) run_dns_purify ;;
-  5) run_ipv4_priority ;;
-  6) run_speedtest ;;
-  7) run_return_route ;;
-  8) run_bbr_v3_installer ;;
-  9)
-    show_ops_urls
-    echo ""
-    read -r -p "${C_YELLOW}需要移除本腳本 sysctl 配置並還原嗎？[y/N]: ${C_RST}" RB
-    [ "$RB" = "y" ] || [ "$RB" = "Y" ] && rollback_tune
-    ;;
-  0) exit 0 ;;
-  *) warn "無效選項，已退出。" ;;
-esac
+  read -r -p "${C}請輸入編號 [0-9]: ${R}" CHOICE
+  case "$CHOICE" in
+    1) run_deep_diagnosis; pause ;;
+    2) run_tuning; pause ;;
+    3) run_new_vps_sop; pause ;;
+    4) run_dns_purify; pause ;;
+    5) run_ipv4_priority; pause ;;
+    6) run_speedtest; pause ;;
+    7) run_return_route; pause ;;
+    8) run_bbr_v3; pause ;;
+    9)
+      show_ops_urls
+      echo ""
+      read -r -p "${C}安裝快捷指令 ops (以後打 ops 就能打開)? [Y/n]: ${R}" al
+      [ "${al:-Y}" = "y" ] || [ "${al:-Y}" = "Y" ] && install_ops_alias
+      read -r -p "${Y}需要移除本腳本 sysctl 配置並還原嗎? [y/N]: ${R}" rb
+      if [ "${rb:-N}" = "y" ] || [ "${rb:-N}" = "Y" ]; then
+        require_root && rm -f "$CONF_FILE" && sysctl --system >/dev/null 2>&1 && done_ "已移除並還原"
+      fi
+      pause
+      ;;
+    0) exit 0 ;;
+    *) ;;
+  esac
+done
