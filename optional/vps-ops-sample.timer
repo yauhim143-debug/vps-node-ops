@@ -1,0 +1,11 @@
+[Unit]
+Description=Take one short sample every five minutes
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=5min
+AccuracySec=10s
+Unit=vps-ops-sample.service
+
+[Install]
+WantedBy=timers.target

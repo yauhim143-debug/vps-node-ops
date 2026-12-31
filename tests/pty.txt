@@ -1,0 +1,4 @@
+PASS 16 32x32 PTY menu 1,2,7,4,8,0
+PASS 256 32x32 PTY menu 1,2,7,4,8,0
+PASS true 32x32 PTY menu 1,2,7,4,8,0
+PASS none 32x32 PTY menu 1,2,7,4,8,0

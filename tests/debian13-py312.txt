@@ -1,0 +1,117 @@
+Python 3.12.16
+Python 3.13.5
+SKIP ShellCheck unavailable
+test_bad_tail (__main__.TestOps.test_bad_tail) ... ok
+test_bad_transfer (__main__.TestOps.test_bad_transfer) ... ok
+test_cached_rate_and_privacy (__main__.TestOps.test_cached_rate_and_privacy) ... ok
+test_change_after_install (__main__.TestOps.test_change_after_install) ... ok
+test_class_partial (__main__.TestOps.test_class_partial) ... ok
+test_class_rate_and_ceil (__main__.TestOps.test_class_rate_and_ceil) ... ok
+test_cli_no_tty (__main__.TestOps.test_cli_no_tty) ... ok
+test_compact_screen (__main__.TestOps.test_compact_screen) ... ok
+test_complex_set (__main__.TestOps.test_complex_set) ... ok
+test_concurrent_wall_time (__main__.TestOps.test_concurrent_wall_time) ... ok
+test_config_gzip (__main__.TestOps.test_config_gzip) ... ok
+test_corrupt_backup (__main__.TestOps.test_corrupt_backup) ... ok
+test_corrupt_pending_preserved (__main__.TestOps.test_corrupt_pending_preserved) ... ok
+test_counter_reset (__main__.TestOps.test_counter_reset) ... ok
+test_cpu (__main__.TestOps.test_cpu) ... ok
+test_current_network_namespace (__main__.TestOps.test_current_network_namespace) ... ok
+test_custom_hours (__main__.TestOps.test_custom_hours) ... ok
+test_deprecated_commands_blocked (__main__.TestOps.test_deprecated_commands_blocked) ... ok
+test_disk_error (__main__.TestOps.test_disk_error) ... ok
+test_empty_table (__main__.TestOps.test_empty_table) ... ok
+test_enospc_mid_commit (__main__.TestOps.test_enospc_mid_commit) ... ok
+test_expired_agent (__main__.TestOps.test_expired_agent) ... ok
+test_fifo_and_missing (__main__.TestOps.test_fifo_and_missing) ... ok
+test_guide_readonly (__main__.TestOps.test_guide_readonly) ... ok
+test_history_no_settings (__main__.TestOps.test_history_no_settings) ... ok
+test_history_window (__main__.TestOps.test_history_window) ... ok
+test_hk_boundary (__main__.TestOps.test_hk_boundary) ... ok
+test_home_widths (__main__.TestOps.test_home_widths) ... ok
+test_hy_and_json (__main__.TestOps.test_hy_and_json) ... ok
+test_incomplete_bytes (__main__.TestOps.test_incomplete_bytes) ... ok
+test_inconsistent_pending_preserved (__main__.TestOps.test_inconsistent_pending_preserved) ... ok
+test_install_idempotent_and_restore (__main__.TestOps.test_install_idempotent_and_restore) ... ok
+test_interrupted_initial_install (__main__.TestOps.test_interrupted_initial_install) ... ok
+test_interrupted_uninstall (__main__.TestOps.test_interrupted_uninstall) ... ok
+test_invalid_state_preserved (__main__.TestOps.test_invalid_state_preserved) ... ok
+test_kill_boundaries (__main__.TestOps.test_kill_boundaries) ... ok
+test_launch (__main__.TestOps.test_launch) ... ok
+test_legacy_builtin (__main__.TestOps.test_legacy_builtin) ... ok
+test_legacy_gate (__main__.TestOps.test_legacy_gate) ... ok
+test_legacy_journal_and_mismatch (__main__.TestOps.test_legacy_journal_and_mismatch) ... ok
+test_legacy_timer_alert (__main__.TestOps.test_legacy_timer_alert) ... ok
+test_live_proc_read (__main__.TestOps.test_live_proc_read) ... ok
+test_lock_busy (__main__.TestOps.test_lock_busy) ... ok
+test_low_capacity_initial_rollback (__main__.TestOps.test_low_capacity_initial_rollback) ... ok
+test_low_disk_and_inodes (__main__.TestOps.test_low_disk_and_inodes) ... ok
+test_missing_curl (__main__.TestOps.test_missing_curl) ... ok
+test_mixed_nft (__main__.TestOps.test_mixed_nft) ... ok
+test_modes (__main__.TestOps.test_modes) ... ok
+test_named_group_is_not_rate (__main__.TestOps.test_named_group_is_not_rate) ... ok
+test_narrow_group (__main__.TestOps.test_narrow_group) ... ok
+test_netns_empty (__main__.TestOps.test_netns_empty) ... ok
+test_netns_proc_fallback (__main__.TestOps.test_netns_proc_fallback) ... ok
+test_no_clsact (__main__.TestOps.test_no_clsact) ... ok
+test_no_network_without_consent (__main__.TestOps.test_no_network_without_consent) ... ok
+test_no_raw_output (__main__.TestOps.test_no_raw_output) ... ok
+test_no_root_speed (__main__.TestOps.test_no_root_speed) ... ok
+test_no_unverified_drop_counts (__main__.TestOps.test_no_unverified_drop_counts) ... ok
+test_node_case (__main__.TestOps.test_node_case) ... ok
+test_nodes (__main__.TestOps.test_nodes) ... ok
+test_oversize (__main__.TestOps.test_oversize) ... ok
+test_packet_limit_not_mbps (__main__.TestOps.test_packet_limit_not_mbps) ... ok
+test_pages_navigation (__main__.TestOps.test_pages_navigation) ... ok
+test_partial_status (__main__.TestOps.test_partial_status) ... ok
+test_partial_watch_flow (__main__.TestOps.test_partial_watch_flow) ... ok
+test_permissions_on_state (__main__.TestOps.test_permissions_on_state) ... ok
+test_readonly_check (__main__.TestOps.test_readonly_check) ... ok
+test_real_time_reference_rate (__main__.TestOps.test_real_time_reference_rate) ... ok
+test_recovery_with_low_capacity (__main__.TestOps.test_recovery_with_low_capacity) ... ok
+test_resize_pages (__main__.TestOps.test_resize_pages) ... ok
+test_rotation (__main__.TestOps.test_rotation) ... ok
+test_rotation_interrupted (__main__.TestOps.test_rotation_interrupted) ... ok
+test_second_process_lock (__main__.TestOps.test_second_process_lock) ... ok
+test_service_missing (__main__.TestOps.test_service_missing) ... ok
+test_sha (__main__.TestOps.test_sha) ... ok
+test_short_and_large_transfers (__main__.TestOps.test_short_and_large_transfers) ... ok
+test_sigint_before_replace_preserves_prior_rollback (__main__.TestOps.test_sigint_before_replace_preserves_prior_rollback) ... ok
+test_snmp_reordered (__main__.TestOps.test_snmp_reordered) ... ok
+test_status_colours (__main__.TestOps.test_status_colours) ... ok
+test_symlink (__main__.TestOps.test_symlink) ... ok
+test_syntax (__main__.TestOps.test_syntax) ... ok
+test_tc_ifb_and_ingress (__main__.TestOps.test_tc_ifb_and_ingress) ... ok
+test_tc_statistics_not_caps (__main__.TestOps.test_tc_statistics_not_caps) ... ok
+test_term_cleanup (__main__.TestOps.test_term_cleanup) ... ok
+test_theme_refresh (__main__.TestOps.test_theme_refresh) ... ok
+test_timeout (__main__.TestOps.test_timeout) ... ok
+test_umask_and_noop (__main__.TestOps.test_umask_and_noop) ... ok
+test_unknown_local (__main__.TestOps.test_unknown_local) ... ok
+test_unknown_uid (__main__.TestOps.test_unknown_uid) ... ok
+test_update_restore (__main__.TestOps.test_update_restore) ... ok
+test_v2_nested (__main__.TestOps.test_v2_nested) ... ok
+test_watch_change (__main__.TestOps.test_watch_change) ... ok
+test_watch_class (__main__.TestOps.test_watch_class) ... ok
+test_watch_heading (__main__.TestOps.test_watch_heading) ... ok
+test_watch_menu (__main__.TestOps.test_watch_menu) ... ok
+test_watch_nft (__main__.TestOps.test_watch_nft) ... ok
+test_watch_no_wait (__main__.TestOps.test_watch_no_wait) ... ok
+test_watch_wait (__main__.TestOps.test_watch_wait) ... ok
+test_wrapping (__main__.TestOps.test_wrapping) ... ok
+
+----------------------------------------------------------------------
+Ran 98 tests in 10.657s
+
+OK
+script SHA256 6b99d96486c2c4f6e6192c8ca8368702864a61aa1df61b1d1ce9eec2ba2660b9
+PASS selected static patterns and Python grammar (not runtime compatibility)
+CLI [] exit 2 elapsed 0.060s
+CLI ['bogus'] exit 2 elapsed 0.056s
+CLI ['fix'] exit 2 elapsed 0.074s
+CLI ['guard-off'] exit 2 elapsed 0.056s
+CLI ['check'] exit 5 elapsed 3.108s
+PASS selected path comparison | accessible 5 of 12
+SKIP module comparison unavailable
+PASS user unit syntax only
+Local checks completed. Review SKIP, partial results and remaining host gates.

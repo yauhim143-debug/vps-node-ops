@@ -1,0 +1,9 @@
+[Unit]
+Description=VPS Node Ops local observation only
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ops record
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStartSec=30

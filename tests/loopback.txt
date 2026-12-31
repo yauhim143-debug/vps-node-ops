@@ -1,0 +1,2 @@
+2 MiB POST 500K (2097152, 4.095179, False)
+127.0.0.1 only | curl exit=28 | HTTP, bytes, curl seconds = 200 36000000 12.001527 | wall=12.032 s | 23.937 Mbps | partial=True
