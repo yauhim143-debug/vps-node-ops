@@ -180,7 +180,7 @@ class TestOps(unittest.TestCase):
     def test_launch(self):
         p=subprocess.run(['/bin/bash',script,'help'],capture_output=True,timeout=5)
         self.assertEqual(p.returncode,0)
-        self.assertIn(b'7.0-rc7',p.stdout)
+        self.assertIn(b'7.0-rc8',p.stdout)
 
     def test_deprecated_commands_blocked(self):
         for name in ['fix','guard-off','on','off','ip','reset','bad']:
@@ -307,7 +307,7 @@ class TestOps(unittest.TestCase):
 
     def test_update_restore(self):
         ops.manage('install',ops.sha(blob))
-        other=blob.replace(b'7.0-rc7',b'7.0-future')
+        other=blob.replace(b'7.0-rc8',b'7.0-future')
         ops.SOURCE.write_bytes(other)
         ops.manage('update',ops.sha(other))
         self.assertEqual(ops.BIN.read_bytes(),other)
@@ -335,7 +335,7 @@ class TestOps(unittest.TestCase):
 
     def test_corrupt_backup(self):
         ops.manage('install',ops.sha(blob))
-        other=blob.replace(b'7.0-rc7',b'7.0-future')
+        other=blob.replace(b'7.0-rc8',b'7.0-future')
         ops.SOURCE.write_bytes(other)
         ops.manage('update',ops.sha(other))
         (ops.STATE/(ops.sha(blob)+'.bak')).write_bytes(b'bad')
@@ -352,7 +352,7 @@ class TestOps(unittest.TestCase):
 
     def test_disk_error(self):
         ops.manage('install',ops.sha(blob))
-        other=blob.replace(b'7.0-rc7',b'7.0-future')
+        other=blob.replace(b'7.0-rc8',b'7.0-future')
         ops.SOURCE.write_bytes(other)
         original=ops.atomic
         def io_fail(p,*args):
@@ -369,7 +369,7 @@ class TestOps(unittest.TestCase):
         self.assertEqual(ops.manage('install',ops.sha(blob)),0)
 
     def update(self,i=1):
-        other=blob.replace(b'7.0-rc7',('7.0-test%d'%i).encode())
+        other=blob.replace(b'7.0-rc8',('7.0-test%d'%i).encode())
         ops.SOURCE.write_bytes(other)
         self.assertEqual(ops.manage('update',ops.sha(other)),0)
         return other
@@ -816,6 +816,73 @@ class TestOps(unittest.TestCase):
             for line in ['規則  '+'A'*64,'V2bX  未能確認','  中文'*40]:
                 for parts in ops.blocks(line,w):
                     self.assertLessEqual(sum(ops.width(x) for x,r in parts),w)
+
+    def test_low_sample_suppresses_pct(self):
+        ops.stats({'sent':10,'retry':2,'pct':20.0})
+        out=self.log.getvalue()
+        self.assertIn('樣本不足',out)
+        self.assertNotIn('20.0%',out)
+
+    def test_udp_mem_errors(self):
+        a={'UdpRcvbufErrors':0,'UdpSndbufErrors':0,'UdpMemErrors':1,'Udp6RcvbufErrors':0,'Udp6SndbufErrors':0,'Udp6MemErrors':2}
+        b={'UdpRcvbufErrors':3,'UdpSndbufErrors':4,'UdpMemErrors':6,'Udp6RcvbufErrors':1,'Udp6SndbufErrors':0,'Udp6MemErrors':5}
+        d=ops.diff(a,b)
+        self.assertEqual((d['UdpMemErrors'],d['Udp6MemErrors']),(5,3))
+        ops.stats(d)
+        self.assertIn('記憶體 5',self.log.getvalue())
+        self.assertIn('記憶體 3',self.log.getvalue())
+
+    def test_transfer_handshake_subtracted(self):
+        n,sec,trunc=ops.parse_transfer(0,'200 50000000 10.5 0.5')
+        self.assertEqual((n,round(sec,3),trunc),(50000000,10.0,False))
+        n2,sec2,trunc2=ops.parse_transfer(28,'200 26000000 12.0 2.0')
+        self.assertEqual((n2,round(sec2,3),trunc2),(26000000,10.0,True))
+        with self.assertRaises(ValueError):
+            ops.parse_transfer(0,'200 50000000 10.0 -1.0')
+
+    def test_history_iso8601_timestamp(self):
+        ts=int(ops.datetime.datetime(2027,1,2,16,30,tzinfo=ops.ZONE).timestamp())
+        with patch.object(ops,'records',return_value=[{'ts':ts,'pct':0.1,'busy':12.0,'steal':0.0,'free':512,'oom':0}]),patch.object(ops.time,'time',return_value=ts+60):
+            self.assertEqual(ops.history(),0)
+        self.assertIn('2027-01-02T16:30+08:00',self.log.getvalue())
+
+    def test_cgroup_ram_and_container_env(self):
+        with patch.object(ops,'read',side_effect=lambda p,m=4194304,r=None: '536870912\n' if 'memory.max' in str(p) else '1 2 3'):
+            self.assertEqual(ops.cgroup_mem_limit(),512)
+        with patch.object(ops,'sample',return_value={'MemTotal':8192}),patch.object(ops,'cgroup_mem_limit',return_value=512),patch.object(ops,'container_env',return_value=True),patch.object(ops,'command',return_value=(4,'inactive','')),patch.object(ops,'read',return_value='1 2 3'):
+            ops.system()
+        out=self.log.getvalue()
+        self.assertIn('cgroup 上限 512 MiB',out)
+        self.assertIn('容器',out)
+
+    def test_bbr_three_states(self):
+        self.assertEqual(ops.bbr_status('cubic bbr'),'已載入（可選）')
+        self.assertEqual(ops.bbr_status(None),ops.NA)
+        with patch.object(ops,'read',return_value='kernel/net/ipv4/tcp_bbr.ko.zst:\n'),patch.object(ops.Path,'is_dir',return_value=True):
+            self.assertEqual(ops.bbr_status('cubic reno'),'模組可用（未載入）')
+        with patch.object(ops,'read',return_value=''),patch.object(ops.Path,'is_dir',return_value=True):
+            self.assertEqual(ops.bbr_status('cubic reno'),'核心未提供')
+
+    def test_legacy_hashlimit_detected(self):
+        raw=':INPUT ACCEPT [0:0]\n-A INPUT -m hashlimit --hashlimit-above 10/sec -j DROP\n-A INPUT -m limit --limit 5/s -j ACCEPT\n'
+        with patch.object(ops,'read',return_value='filter\n'),patch.object(ops,'command',return_value=(0,raw,'')):
+            self.assertFalse(ops.legacy_report())
+        self.assertIn('偵測到 2 條 (limit/hashlimit)',self.log.getvalue())
+
+    def test_ux_home_watch_and_numeric_cli(self):
+        with patch.object(ops,'overview',return_value=[]),patch.object(ops,'prompt',side_effect=['w','q','0']),patch.object(ops,'watch',return_value=0) as w:
+            self.assertEqual(ops.menu(),0)
+            w.assert_called_once()
+        with patch.object(ops,'limits',return_value=0) as lim,patch.object(ops,'system',return_value=0) as sys_fn:
+            self.assertEqual(ops.main(['2']),0)
+            self.assertEqual(ops.main(['7']),0)
+            lim.assert_called_once()
+            sys_fn.assert_called_once()
+        buf=io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ops.home(80,24,False)
+        self.assertIn('3 秒體檢與限速證據',buf.getvalue())
+        self.assertIn('W ',buf.getvalue())
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

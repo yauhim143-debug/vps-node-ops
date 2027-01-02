@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VPS Node Ops v7 local review build · 7.0-rc7
+# VPS Node Ops v7 local review build · 7.0-rc8
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 if [[ ! -x /usr/bin/python3 ]]; then
@@ -17,7 +17,7 @@ exec(compile(src.split(marker,1)[1].rsplit(b"\nOPS_PY\n",1)[0],"ops","exec"))
 ' "$0" "$@"
 exit 1
 : <<'OPS_PY'
-"""VPS Node Ops 7.0-rc7. Standard library only. No downloads of executable code."""
+"""VPS Node Ops 7.0-rc8. Standard library only. No downloads of executable code."""
 import contextlib, io, signal, errno, unicodedata
 import collections
 import concurrent.futures
@@ -39,7 +39,7 @@ import sys
 import tempfile
 import time
 
-VERSION = '7.0-rc7'
+VERSION = '7.0-rc8'
 SOURCE = Path(sys.argv[1]).absolute() if len(sys.argv) > 1 else None
 PATH = '/usr/sbin:/usr/bin:/sbin:/bin'
 try:
@@ -287,7 +287,7 @@ def diff(a,b):
     r = {'sent':out,'retry':retry,'pct':round(100*retry/out,2) if out and retry is not None else None,
          'oom':delta('oom'),'free':b.get('MemAvailable')}
     for p in ('Udp','Udp6'):
-        for key in ('RcvbufErrors','SndbufErrors'):
+        for key in ('RcvbufErrors','SndbufErrors','MemErrors'):
             r[p+key]=delta(p+key)
     ticks = [delta(k) for k in ('user','nice','system','idle','iowait','irq','softirq','steal')]
     if None not in ticks and sum(ticks)>0:
@@ -300,23 +300,65 @@ def fmt(d,k,suffix=''):
     return str(d[k])+suffix if d.get(k) is not None else '—'
 
 def stats(d):
-    emit('TCP 重傳 / 發送  %s / %s   %s' % (fmt(d,'retry'),fmt(d,'sent'),fmt(d,'pct','%')))
-    if (d.get('sent') or 0)<200:
+    sent=d.get('sent')
+    pct_str=fmt(d,'pct','%') if (sent or 0)>=200 else '樣本不足'
+    emit('TCP 重傳 / 發送  %s / %s   %s' % (fmt(d,'retry'),fmt(d,'sent'),pct_str))
+    if (sent or 0)<200:
         emit('  樣本不足，暫不判斷線路質素。')
     for p,name in [('Udp','IPv4'),('Udp6','IPv6')]:
-        emit('UDP %s 緩衝錯誤  收 %s  發 %s' % (name,fmt(d,p+'RcvbufErrors'),fmt(d,p+'SndbufErrors')))
+        mem_err=d.get(p+'MemErrors')
+        extra=('  記憶體 '+str(mem_err)) if mem_err is not None else ''
+        emit('UDP %s 緩衝錯誤  收 %s  發 %s%s' % (name,fmt(d,p+'RcvbufErrors'),fmt(d,p+'SndbufErrors'),extra))
     emit('CPU 運算 %s   I/O 等待 %s   被佔用 %s' % tuple(fmt(d,k,'%') for k in ('busy','wait','steal')))
     emit('可用記憶體 %s   OOM 終止 %s' % (fmt(d,'free',' MiB'),fmt(d,'oom')))
 
 def proc(key):
     return safe((read('/proc/sys/'+key.replace('.','/')) or '').strip()) or NA
 
+def cgroup_mem_limit():
+    for path in ('/sys/fs/cgroup/memory.max','/sys/fs/cgroup/memory/memory.limit_in_bytes'):
+        raw=(read(path,64) or '').strip()
+        if raw.isdigit():
+            val=int(raw)
+            if 0<val<(1<<50):
+                return val//(1024*1024)
+    return None
+
+def container_env():
+    if Path('/.dockerenv').exists() or Path('/run/.containerenv').exists():
+        return True
+    env=read('/proc/1/environ',65536) or ''
+    if 'container=' in env.replace('\x00','\n'):
+        return True
+    cg=read('/proc/1/cgroup',65536) or ''
+    return bool(re.search(r'(?:docker|kubepods|lxc|containerd|libpod)',cg))
+
+def bbr_status(cc):
+    if cc is None:
+        return NA
+    if 'bbr' in cc.split():
+        return '已載入（可選）'
+    base=Path('/lib/modules',os.uname().release)
+    for name in ('modules.dep','modules.builtin'):
+        txt=read(base/name,4194304)
+        if txt is not None and re.search(r'(?:^|/)tcp_bbr\.ko(?:\.\w+)?(?::|\s|$)',txt,re.M):
+            return '模組可用（未載入）'
+    return '未列出（模組目錄不可讀）' if not base.is_dir() else '核心未提供'
+
 def system():
     header('系統 · 唯讀')
-    emit('核心 %s   CPU %s   記憶體 %s' % (safe(os.uname().release),os.cpu_count() or '—',fmt(sample(),'MemTotal',' MiB')))
+    mem_total=sample().get('MemTotal')
+    cg_limit=cgroup_mem_limit()
+    if mem_total is not None and cg_limit is not None and cg_limit<mem_total:
+        mem_str='%d MiB（cgroup 上限 %d MiB）' % (mem_total,cg_limit)
+    else:
+        mem_str=(str(mem_total)+' MiB') if mem_total is not None else '—'
+    emit('核心 %s   CPU %s   記憶體 %s' % (safe(os.uname().release),os.cpu_count() or '—',mem_str))
+    if container_env():
+        emit('環境  容器（/proc/stat 與記憶體可能反映宿主機）')
     emit('TCP 預設 %s   預設隊列 %s' % (proc('net.ipv4.tcp_congestion_control'),proc('net.core.default_qdisc')))
     cc = read('/proc/sys/net/ipv4/tcp_available_congestion_control')
-    emit('BBR 目前可選  '+(NA if cc is None else ('是' if 'bbr' in cc.split() else '未列出')))
+    emit('BBR 狀態  '+bbr_status(cc))
     missing=proc('net.ipv4.ip_forward')==NA
     emit('IPv4 轉發  '+proc('net.ipv4.ip_forward'))
     for key in ['rmem_max','wmem_max']:
@@ -484,6 +526,9 @@ def legacy_report():
     groups=sorted(set(re.findall(r'^:MV_RG_([0-9]{1,4}) ',s,re.M)))
     jumps=set(re.findall(r' -[jg] MV_RG_([0-9]{1,4})(?: |$)',s,re.M))
     emit('iptables legacy 後備組別  '+(', '.join(g+(' 有跳轉' if g in jumps else ' 未見跳轉') for g in groups) or '未見已知組別'))
+    mod_limits=len(re.findall(r'(?:^|\s)-m\s+(?:hashlimit|limit)\b',s))
+    if mod_limits:
+        emit('iptables legacy 限速模組  偵測到 %d 條 (limit/hashlimit)' % mod_limits)
     return False
 
 def rate_value(v,flag=False):
@@ -935,14 +980,20 @@ def parse_transfer(rc,s,upload=False):
     if rc not in (0,28):
         raise ValueError('傳輸失敗 (%d)' % rc)
     cells=s.split()
-    if len(cells)!=3:
+    if len(cells) not in (3,4):
         raise ValueError('缺少測速數據')
-    code,count,elapsed=cells
+    code,count,elapsed=cells[:3]
     if not code.isdigit() or int(code) not in (200,201,204,206):
         raise ValueError('HTTP 未確認成功')
     seconds=float(elapsed)
     if not count.isdigit() or int(count)<=0 or not math.isfinite(seconds) or seconds<=0:
         raise ValueError('未取得有效樣本')
+    if len(cells)==4:
+        setup=float(cells[3])
+        if not math.isfinite(setup) or setup<0:
+            raise ValueError('未取得有效樣本')
+        if 0<setup<seconds:
+            seconds=seconds-setup
     expected=2097152 if upload else 50000000
     if int(count)>expected or (rc==0 and int(count)!=expected):
         raise ValueError('傳輸長度與要求不符')
@@ -952,8 +1003,9 @@ def parse_transfer(rc,s,upload=False):
 
 def transfer(upload=False):
     field='upload' if upload else 'download'
+    setup_field='time_pretransfer' if upload else 'time_starttransfer'
     args=['curl','-q','--proto','=https','--tlsv1.2','--noproxy','*','-sS','-o','/dev/null','--connect-timeout','5','--max-time','12',
-          '-w','%{http_code} %{size_'+field+'} %{time_total}\n']
+          '-w','%{http_code} %{size_'+field+'} %{time_total} %{'+setup_field+'}\n']
     if upload:
         # No data from local files. Bound the body and require a real HTTP response.
         p=subprocess.run(['/usr/bin/curl',*args[1:],'--data-binary','@-','https://speed.cloudflare.com/__up'],
@@ -963,8 +1015,9 @@ def transfer(upload=False):
     return parse_transfer(rc,s)
 
 def speed():
-    header('VPS ↔ Cloudflare · 包括建立連線時間')
-    emit('預計下載最多 250 MB、上載 2 MiB。第三方會收到 VPS 出口 IP。')
+    header('VPS ↔ Cloudflare · 十進制 Mbps (10^6 bit/s)')
+    emit('預計下載最多 250 MB、上載 2 MiB。單線已扣握手時間，四線按總牆鐘計算。')
+    emit('第三方會收到 VPS 出口 IP。')
     if os.geteuid()==0:
         emit('請改用普通帳戶測速。',file=sys.stderr)
         return 3
@@ -980,10 +1033,11 @@ def speed():
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
                 rows=list(pool.map(transfer,[upload]*count))
-            duration=time.monotonic()-start
-            speed=sum(x[0] for x in rows)*8/1e6/duration
+            wall=time.monotonic()-start
+            duration=rows[0][1] if count==1 and rows[0][1]>0 else wall
+            rate=sum(x[0] for x in rows)*8/1e6/duration
             partial=partial or any(x[2] for x in rows)
-            emit('%s  %.2f Mbps · %.2f 秒%s' % (title,speed,duration,' · 部分樣本' if any(x[2] for x in rows) else ''))
+            emit('%s  %.2f Mbps · %.2f 秒%s' % (title,rate,duration,' · 部分樣本' if any(x[2] for x in rows) else ''))
         except (ValueError,OSError,subprocess.TimeoutExpired):
             failed=True
             emit(title+'  未取得完整可比較的 HTTP 樣本')
@@ -1098,7 +1152,7 @@ def history():
         vals=[r[key] for r in rows if r.get(key) is not None]
         emit(title,agg(vals) if vals else NA)
     for r in rows[-8:]:
-        emit(datetime.datetime.fromtimestamp(r['ts'],ZONE).strftime('%H:%M UTC+8'),
+        emit(datetime.datetime.fromtimestamp(r['ts'],ZONE).strftime('%Y-%m-%dT%H:%M+08:00'),
               '重傳',fmt(r,'pct','%'),'CPU',fmt(r,'busy','%'),'可用',fmt(r,'free',' MiB'))
     return 0
 
@@ -1273,7 +1327,7 @@ def swap(old,new):
             raise ValueError('安裝後比對失敗')
         recover()
     except (Exception,KeyboardInterrupt):
-        emit('變更中斷。若有未完成交易，請用 RC7 的 recover 核對。',file=sys.stderr)
+        emit('變更中斷。若有未完成交易，請用 v7 的 recover 核對。',file=sys.stderr)
         raise
 
 def manage(action,digest=''):
@@ -1337,20 +1391,30 @@ def manage(action,digest=''):
 
 def usage():
     emit('VPS Node Ops '+VERSION)
-    emit('check     3 秒體檢及限速證據（唯讀）')
-    emit('limits    規則與來源摘要（唯讀）')
-    emit('watch     比較 15 秒內 nft 丟包及 tc 類別計數（唯讀）')
-    emit('match     在終端輸入 IPv4/IPv6 比對，不儲存或顯示地址')
-    emit('system    系統、服務及舊版設定（唯讀）')
-    emit('guard     查看本帳戶 v7 巡檢歷史（唯讀）')
-    emit('record    寫入一筆本機巡檢數據')
-    emit('speed     經確認後進行外部測速')
+    emit('1 / check   3 秒體檢及限速證據（唯讀）')
+    emit('2 / limits  規則與來源摘要（唯讀）')
+    emit('w / watch   比較 15 秒內 nft 丟包及 tc 類別計數（唯讀）')
+    emit('3 / match   在終端輸入 IPv4/IPv6 比對，不儲存或顯示地址')
+    emit('4 / guard   查看本帳戶 v7 巡檢歷史（唯讀）')
+    emit('5 / record  寫入一筆本機巡檢數據')
+    emit('6 / speed   經確認後進行外部測速')
+    emit('7 / system  系統、服務及舊版設定（唯讀）')
     emit('install / update  來源檔案須附已核實的 SHA-256')
-    emit('recover   按本機檔案核對未完成的 RC7 交易')
+    emit('recover   按本機檔案核對未完成的 v7 交易')
     emit('rollback  只還原本帳戶上一次安裝或更新')
     emit('停用舊版 fix / on / off / guard-off 等變更指令。')
 
 MENU=['節點體檢','限速來源','地址比對','巡檢歷史','儲存樣本','出口測速','系統資訊','維護指引']
+MENU_DESC=[
+    '3 秒體檢與限速證據',
+    '查 nft / tc / V2bX 規則',
+    '隱藏輸入查 IP 組別',
+    '查看近 24h 採樣歷史',
+    '寫入一筆 3 秒樣本',
+    '單線與四線出口測速',
+    '核心 · BBR · 服務 · 容器',
+    '本機安裝 / 更新 / 回退',
+]
 
 def overview():
     d=sample()
@@ -1382,7 +1446,7 @@ def home(w,h,large):
             colors=['sun','rose','leaf','rose','sea','sky']
             row([('█',colors[int(c)-1]) if c!=' ' else (' ','text') for c in pixels],w)
         row([],w)
-    banner('MIMIVO  Node Ops','7.0 RC7',w)
+    banner('MIMIVO  Node Ops','7.0 RC8',w)
     for i,(label,value,role) in enumerate(overview()):
         if NA in value:
             role='soft'
@@ -1393,18 +1457,24 @@ def home(w,h,large):
         if i<4 and large and h>=23:
             row([(' │','rule')],w)
     row([(' '+'─'*(w-2),'rule')],w)
-    count=2 if w>=29 else 1
-    for i in range(0,len(MENU),count):
-        parts=[]
-        for j in range(i,i+count):
-            parts.extend([(' ','text'),(' '+str(j+1)+' ','key'),(' '+MENU[j],'text')])
-            if j==i and count==2:
-                parts.append((' '*(w//2-13),'text'))
-        row(parts,w)
-        if large and h>=23 and count==2 and i+count<len(MENU):
-            row([],w)
+    if w>=46:
+        for j,name in enumerate(MENU):
+            row([(' ','text'),(' '+str(j+1)+' ','key'),(' '+name+'  ','text'),(MENU_DESC[j],'soft')],w)
+    else:
+        count=2 if w>=29 else 1
+        for i in range(0,len(MENU),count):
+            parts=[]
+            for j in range(i,i+count):
+                parts.extend([(' ','text'),(' '+str(j+1)+' ','key'),(' '+MENU[j],'text')])
+                if j==i and count==2:
+                    parts.append((' '*(w//2-13),'text'))
+            row(parts,w)
+            if large and h>=23 and count==2 and i+count<len(MENU):
+                row([],w)
     label={'auto':'自動','light':'淺色','dark':'深色'}[THEME]
-    row([(' A ','data'),('行距  ','soft'),('T ','data'),(label+'  ','soft'),('0 離開','soft')],w)
+    footer=[(' W ','data'),('測差  ','soft')] if w>=36 else []
+    footer.extend([(' A ','data'),('行距  ','soft'),('T ','data'),(label+'  ','soft'),('0 離開','soft')])
+    row(footer,w)
 
 def clear_screen():
     refresh_theme()
@@ -1443,12 +1513,22 @@ def pages(title,report,large):
         else:
             i+=1
 
+def run_watch_page(large):
+    clear_screen()
+    banner('計數差值','15 s',dimensions()[0])
+    emit('正在讀取第一組計數…')
+    terminal=sys.stdout
+    out=io.StringIO()
+    with contextlib.redirect_stdout(out):
+        result_watch=watch(lambda msg: emit(msg,file=terminal,flush=True))
+    pages('計數差值',('部分資料未能確認\n' if result_watch else '')+out.getvalue(),large)
+
 def menu():
     global THEME
     if not sys.stdin.isatty():
         usage()
         return 2
-    large=True
+    large=False
     while True:
         clear_screen()
         home(*shutil.get_terminal_size(),large)
@@ -1460,6 +1540,13 @@ def menu():
             continue
         if choice=='a':
             large=not large
+            continue
+        if choice=='w':
+            try:
+                run_watch_page(large)
+            except (ValueError,OSError,subprocess.SubprocessError):
+                emit('操作失敗，請核對輸入及權限。')
+                prompt('Enter 返回')
             continue
         if choice not in list('12345678'):
             continue
@@ -1488,14 +1575,7 @@ def menu():
                     else:
                         result=limits(address) if cmd=='match' else main([cmd])
                 while pages(MENU[idx],('部分資料未能確認\n' if result else '')+buf.getvalue(),large)=='watch':
-                    clear_screen()
-                    banner('計數差值','15 s',dimensions()[0])
-                    emit('正在讀取第一組計數…')
-                    terminal=sys.stdout
-                    out=io.StringIO()
-                    with contextlib.redirect_stdout(out):
-                        result_watch=watch(lambda msg: emit(msg,file=terminal,flush=True))
-                    pages('計數差值',('部分資料未能確認\n' if result_watch else '')+out.getvalue(),large)
+                    run_watch_page(large)
                 continue
             if cmd=='record':
                 emit('正在採樣 3 秒…')
@@ -1523,7 +1603,8 @@ def main(args):
         return 2
     if cmd in ('rollback','recover'):
         return manage(cmd)
-    handlers={'1':check,'check':check,'limits':limits,'watch':watch,'match':address_check,'system':system,
+    handlers={'1':check,'2':limits,'3':address_check,'4':history,'5':record,'6':speed,'7':system,'w':watch,
+              'check':check,'limits':limits,'watch':watch,'match':address_check,'system':system,
               'guard':history,'bb':history,'record':record,'speed':speed,'help':usage,'--help':usage,'-h':usage}
     if cmd not in handlers:
         emit('無效或已停用的指令，請查看 help。',file=sys.stderr)

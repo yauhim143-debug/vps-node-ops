@@ -1,6 +1,6 @@
-# VPS Node Ops 7.0 RC7
+# VPS Node Ops 7.0 RC8
 
-**預發佈版本，供隔離測試。** [下載 RC7 原始測試包](dist/vps-node-ops-7.0-rc7.zip) · [ZIP 校驗碼](dist/SHA256SUMS) · [更新紀錄](CHANGELOG.md)
+**預發佈候選版本，供最終隔離驗收（未經批准請勿部署至正式節點）。** [更新紀錄](CHANGELOG.md)
 
 | 日間 | 夜間 |
 |---|---|
@@ -12,13 +12,13 @@
 sha256sum -c SHA256SUMS && env -u BASH_ENV bash "$PWD/vps-node-ops.sh" check
 ```
 
-## 互動模式
+## 互動模式與一鍵捷徑
 
 解壓後先核實來源及 sha256sum -c SHA256SUMS。隔離 Linux 以普通帳戶執行，使用 Bash 和 /usr/bin/python3 3.9 以上。避免 BASH_ENV 在啟動前改變路徑。
 
     env -u BASH_ENV bash "$PWD/vps-node-ops.sh"
 
-首頁按 1 體檢、2 查看限速、3 隱藏輸入地址、4 查看歷史、5 儲存樣本、6 確認出口測速、7 系統資訊、8 維護指引。按 A 切換行距，0 離開。報告按 Enter 翻頁，P 上頁，Q 返回。按鍵後按 Enter 確認。
+首頁預設緊湊單倍行距：按 1 體檢、2 查看限速、3 隱藏輸入地址、4 查看歷史、5 儲存樣本、6 確認出口測速、7 系統資訊、8 維護指引，或直接按 W 進行 15 秒計數差值對比。按 A 切換行距，T 切換主題，0 離開。報告按 Enter 翻頁，P 上頁，Q 返回。命令列亦支援一鍵數字捷徑 `1`–`7` 及 `w`。
 
 ## SSH 日夜配色
 
