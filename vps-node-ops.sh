@@ -1472,7 +1472,7 @@ def home(w,h,large):
             if large and h>=23 and count==2 and i+count<len(MENU):
                 row([],w)
     label={'auto':'自動','light':'淺色','dark':'深色'}[THEME]
-    footer=[(' W ','data'),('測差  ','soft')] if w>=36 else []
+    footer=[(' W ','data'),('測差  ','soft')] if w>=34 else []
     footer.extend([(' A ','data'),('行距  ','soft'),('T ','data'),(label+'  ','soft'),('0 離開','soft')])
     row(footer,w)
 

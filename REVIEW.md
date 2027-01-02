@@ -1,4 +1,10 @@
-# RC7 交接及 G9 單機驗收
+# RC8 交付及隔離驗收紀錄
+
+RC8 基於 RC7（`bcca23c`）補齊剩餘必要規格（M-01/M-02/M-04/M-06/M-09/M-12/M-17/M-19）並恢復 v6.4 緊湊一鍵操作體驗，已完成 ShellCheck、pexpect PTY（32x32 / 36x24 / 80x24）、106 項單元測試、回環測速及交付包安裝／升級／卸載驗證。保留 `main` 不變，未部署正式節點。
+
+---
+
+## RC7 歷史交接紀錄（保留）
 
 RC7 把 RC6 的網卡列舉改用 socket.if_nameindex()，失敗時讀取 /proc/net/dev。limits 和 watch 共用此修正。避免 unshare --net 後沿用舊 sysfs 介面視圖。和已實測的 RC6 臨時修正版相比，主程式只更新版本字串。
 

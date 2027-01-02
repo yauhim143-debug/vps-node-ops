@@ -1,6 +1,6 @@
 # VPS Node Ops 7.0 RC8
 
-**預發佈候選版本，供最終隔離驗收（未經批准請勿部署至正式節點）。** [更新紀錄](CHANGELOG.md)
+**預發佈候選版本，供最終隔離驗收（未經批准請勿部署至正式節點）。** [下載 RC8 測試包](dist/vps-node-ops-7.0-rc8.zip) · [ZIP 校驗碼](dist/SHA256SUMS) · [更新紀錄](CHANGELOG.md)
 
 | 日間 | 夜間 |
 |---|---|

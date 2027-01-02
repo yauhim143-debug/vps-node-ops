@@ -1,4 +1,7 @@
-PASS 16 32x32 PTY menu 1,2,7,4,8,0
-PASS 256 32x32 PTY menu 1,2,7,4,8,0
-PASS true 32x32 PTY menu 1,2,7,4,8,0
-PASS none 32x32 PTY menu 1,2,7,4,8,0
+PASS 16 32x32 PTY compact/wide/theme/menu 1,2,7,4,8,0
+PASS 256 32x32 PTY compact/wide/theme/menu 1,2,7,4,8,0
+PASS true 32x32 PTY compact/wide/theme/menu 1,2,7,4,8,0
+PASS none 32x32 PTY compact/wide/theme/menu 1,2,7,4,8,0
+PASS 36x24 PTY flat-desc=False W-shortcut
+PASS 80x24 PTY flat-desc=True W-shortcut
+PASS CLI one-click shortcuts help,1,2,4,7,w
